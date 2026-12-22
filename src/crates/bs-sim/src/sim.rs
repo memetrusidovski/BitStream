@@ -200,6 +200,15 @@ fn addr_for(i: usize) -> SocketAddr {
     )
 }
 
+/// The address of viewer `i` in the shared /24 `subnet`. The port tells apart the
+/// viewers beyond the 250 hosts of the prefix.
+fn subnet_addr_for(subnet: u8, i: usize) -> SocketAddr {
+    SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(10, 200, subnet, (i % 250) as u8 + 1)),
+        10_000 + (i % 50_000) as u16,
+    )
+}
+
 /// The address a detecting viewer behind a NAT starts with.
 fn private_addr_for(i: usize) -> SocketAddr {
     let i = i as u32 + 1;
@@ -405,7 +414,10 @@ impl Sim {
     ) {
         for _ in 0..g.count {
             let idx = self.nodes.len();
-            let addr = addr_for(idx);
+            let addr = match g.subnet {
+                Some(s) => subnet_addr_for(s, idx),
+                None => addr_for(idx),
+            };
             let upload = rng
                 .random_range(g.upload_kbps.min..=g.upload_kbps.max)
                 .round() as u32;

@@ -799,9 +799,13 @@ impl Node {
                     .map(|p| crate::dht::prefix_key(p.addr.ip()))
             })
             .collect();
+        // RULE: A private prefix has no cap. The cap divides the slots by the prefixes
+        //       seen. A LAN swarm with a publisher on a second subnet sees two.
+        //       The publisher would then have to be a parent of every viewer.
         let prefix_full = |r: &PeerRecord| {
             let k = crate::dht::prefix_key(r.addr.0.ip());
             !r.flags.source
+                && incentive::prefix_counts(r.addr.0.ip())
                 && parent_cap < m
                 && parent_prefixes.iter().filter(|x| **x == k).count() >= parent_cap
         };
@@ -1641,7 +1645,9 @@ impl Node {
                 .count();
             // A cap equal to the slot count constrains nothing: the full-tree rules
             // (displacement, preemption) decide then.
-            if cap < k_v && same >= cap {
+            // RULE: A private prefix has no cap, as in `candidates_for`. The cap would
+            //       leave half the slots of every relay of a LAN swarm empty.
+            if incentive::prefix_counts(from.ip()) && cap < k_v && same >= cap {
                 let mut f = reject(DisconnectReason::RejectedSaturated);
                 f.sender = self.node_id();
                 self.send(from, Channel::Control, Frame::Disconnect(f), None);

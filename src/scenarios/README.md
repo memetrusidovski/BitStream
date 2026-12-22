@@ -76,6 +76,7 @@ detect = true       # the viewer starts with a private address and reads its
 
 [[viewers]]
 download_kbps = 5000.0   # limit on what the viewer receives; omit for no limit
+subnet = 3               # put the group in one private /24; omit for a /24 per viewer
 
 [[events]]
 kind = "set_rtt"    # multiply every path's base latency from at_s on

@@ -1097,12 +1097,13 @@ impl Node {
     }
 }
 
-/// Whether an eviction of a peer at `ip` also bans the prefix of `ip`.
+/// Whether the prefix of `ip` is subject to the prefix rules: the ban after an
+/// eviction, and the cap on parents and on child slots.
 ///
 /// RULE: A prefix is banned because a public address is costly to change. A private,
 ///       loopback or link-local prefix costs nothing and holds every peer of a LAN
 ///       or a VPN. One eviction there would lock all of them out of the parent.
-fn prefix_counts(ip: std::net::IpAddr) -> bool {
+pub(super) fn prefix_counts(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => !(v4.is_private() || v4.is_loopback() || v4.is_link_local()),
         // Unique local (fc00::/7) and link-local (fe80::/10) addresses are the IPv6

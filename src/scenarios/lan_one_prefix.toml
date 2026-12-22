@@ -1,0 +1,40 @@
+# A LAN swarm: 45 relays in one private /24, the publisher on a second subnet. Each
+# node sees two prefixes, and the prefix cap of Ch2 §2.2.2 then halves the parent set
+# and the child slots. Without the exemption for private prefixes a third of the
+# viewers never hold the top layer, and a viewer displaced from the publisher's
+# base-layer slots finds no other parent.
+seed = 2
+duration_s = 110.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 100000
+# The viewers join first, as in a scheduled stream.
+start_s = 28.0
+
+[[viewers]]
+label = "relays"
+count = 45
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 3.0, max = 15.0 }
+subnet = 3
+
+[network]
+regions = 1
+intra_region_rtt_ms = { min = 1.0, max = 4.0 }
+inter_region_rtt_ms = { min = 1.0, max = 4.0 }
+jitter_ms = 1.0
+
+[kpis]
+psr_max = 0.005
+# The join latency counts the wait for the publisher to start.
+sjl_mean_max_s = 27.0
+sjl_p95_max_s = 32.0
+active_fraction_min = 0.99
+repair_median_max_s = 1.5
+repair_p95_max_s = 5.0
+
+[kpis.facts_min]
+"attached_all:relays" = 0.95

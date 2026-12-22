@@ -198,6 +198,9 @@ pub struct ViewerGroup {
     /// The viewer detects its reachability from PONG reflections (Ch2 §2.1.3). Behind
     /// a NAT it starts with a private address and the network translates the address.
     pub detect: bool,
+    /// Puts the group in one /24, as on a LAN or one host. `None` gives each viewer
+    /// its own /24.
+    pub subnet: Option<u8>,
 }
 impl Default for ViewerGroup {
     fn default() -> Self {
@@ -217,6 +220,7 @@ impl Default for ViewerGroup {
             behaviour: "honest".into(),
             nat: "public".into(),
             detect: false,
+            subnet: None,
         }
     }
 }
