@@ -529,6 +529,7 @@ impl Node {
         };
         let c2 = d.dynamic_required(self.swarm_size.max(2), self.cfg.node_class, false);
         self.dyn_nonce = self.identity.solve_dynamic(self.cfg.addr.ip(), c2);
+        self.nat_bind(self.cfg.addr.ip(), self.dyn_nonce);
         match self.cfg.role.clone() {
             Role::Publisher {
                 ladder,
@@ -935,7 +936,7 @@ impl Node {
         let mut body = Vec::with_capacity(33);
         body.extend_from_slice(sid.as_bytes());
         body.push(tree.0);
-        let vb = self.validation_block(FrameType::PROBE, &body);
+        let vb = self.validation_block(to, FrameType::PROBE, &body);
         let now = self.now;
         if self.probe_sent.len() >= PING_SENT_MAX {
             self.probe_sent
@@ -2337,9 +2338,10 @@ impl Node {
         }
     }
 
-    fn validation_block(&self, ty: FrameType, body: &[u8]) -> ValidationBlock {
+    /// Build the validation block of a plain frame for the peer at `to`.
+    fn validation_block(&self, to: PeerAddr, ty: FrameType, body: &[u8]) -> ValidationBlock {
         self.identity
-            .validation_block(ty, self.dyn_nonce, self.now.as_micros(), body)
+            .validation_block(ty, self.dyn_nonce_for(to), self.now.as_micros(), body)
     }
 
     fn verify_vb(
@@ -2411,7 +2413,7 @@ impl Node {
             self.note_prefix(from.ip());
         }
         let reflected = WireAddr(from);
-        let vb = self.validation_block(FrameType::PONG, &reflected.to_vec());
+        let vb = self.validation_block(from, FrameType::PONG, &reflected.to_vec());
         self.send(
             from,
             Channel::Udp,
@@ -2437,6 +2439,7 @@ impl Node {
                     self.note_rtt(rtt);
                 }
             }
+            self.note_observed(from, p.reflected);
             self.on_reflection(from, p.reflected);
             self.maybe_rebind(p.reflected);
         }
@@ -3389,7 +3392,7 @@ impl Node {
 
     fn send_ping(&mut self, addr: PeerAddr) {
         let sid = self.stream_id();
-        let vb = self.validation_block(FrameType::PING, sid.as_bytes());
+        let vb = self.validation_block(addr, FrameType::PING, sid.as_bytes());
         let now = self.now;
         if self.ping_sent.len() >= PING_SENT_MAX {
             self.ping_sent

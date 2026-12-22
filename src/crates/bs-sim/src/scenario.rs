@@ -156,6 +156,9 @@ pub struct PublisherSpec {
     pub start_s: f64,
     /// NAT class: `public` (default), `cone` or `symmetric` (Ch6 §6.3.3).
     pub nat: String,
+    /// Puts the publisher in the /24 that viewer groups with the same `subnet` or
+    /// `lan_subnet` share. `None` gives the publisher its own /24.
+    pub subnet: Option<u8>,
 }
 impl Default for PublisherSpec {
     fn default() -> Self {
@@ -164,6 +167,7 @@ impl Default for PublisherSpec {
             region: 0,
             start_s: 0.0,
             nat: "public".into(),
+            subnet: None,
         }
     }
 }
@@ -201,6 +205,11 @@ pub struct ViewerGroup {
     /// Puts the group in one /24, as on a LAN or one host. `None` gives each viewer
     /// its own /24.
     pub subnet: Option<u8>,
+    /// Gives each viewer a second address in the /24 of `subnet` with the same
+    /// number. The viewer starts with that address and detects its reachability.
+    /// Nodes in that /24 observe and reach the viewer there. Every other node
+    /// observes and reaches the viewer at a translated address.
+    pub lan_subnet: Option<u8>,
 }
 impl Default for ViewerGroup {
     fn default() -> Self {
@@ -221,6 +230,7 @@ impl Default for ViewerGroup {
             nat: "public".into(),
             detect: false,
             subnet: None,
+            lan_subnet: None,
         }
     }
 }

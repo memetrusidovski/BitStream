@@ -1,0 +1,60 @@
+# One node that two groups of peers observe at two addresses (Ch2 §2.2.3). The
+# "both" viewers share a LAN with the publisher and the "lan" viewers, who observe
+# them at a LAN address. The "far" viewers observe them at a translated address.
+# The "both" viewers join first and take the root slots of a publisher that has
+# one slot per tree. Found on a three-machine run: one dynamic nonce satisfied one
+# side only, the other side rejected every plain frame, and most viewers never
+# played.
+seed = 3
+duration_s = 90.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 12000
+subnet = 7
+
+[[viewers]]
+label = "both"
+count = 4
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 2.0 }
+lan_subnet = 7
+
+[[viewers]]
+label = "lan"
+count = 10
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 2.0, max = 9.0 }
+subnet = 7
+
+[[viewers]]
+label = "far"
+count = 15
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 2.0, max = 9.0 }
+
+[network]
+regions = 1
+loss = 0.0
+
+[kpis]
+psr_max = 0.01
+sjl_mean_max_s = 10.0
+sjl_p95_max_s = 16.0
+active_fraction_min = 0.95
+repair_p95_max_s = 6.0
+
+# A "both" viewer sends a few frames to the far side before the first far PONG.
+[kpis.facts_max]
+vb_rejected = 40
+
+[kpis.facts_min]
+"reach_detected:cone" = 4
+"active_fraction:lan" = 0.95
+"active_fraction:far" = 0.95

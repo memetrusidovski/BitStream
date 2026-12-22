@@ -151,6 +151,8 @@ pub struct SimNode {
     /// Whether peers observe a different source port per destination (a symmetric
     /// NAT in front of a node that detects its reachability).
     port_per_peer: bool,
+    /// A second address that the nodes of its /24 observe for this node.
+    lan_addr: Option<SocketAddr>,
 }
 
 /// The simulation.
@@ -161,6 +163,7 @@ pub struct Sim {
     pub nodes: Vec<SimNode>,
     addr_index: HashMap<SocketAddr, NodeIdx>,
     ip_index: HashMap<IpAddr, NodeIdx>,
+    lan_index: HashMap<SocketAddr, NodeIdx>,
     /// Network.
     pub network: Network,
     /// Oracle.
@@ -280,10 +283,14 @@ impl Sim {
             nodes: Vec::new(),
             addr_index: HashMap::new(),
             ip_index: HashMap::new(),
+            lan_index: HashMap::new(),
             scenario,
         };
         // Publisher.
-        let pub_addr = addr_for(0);
+        let pub_addr = match sim.scenario.publisher.subnet {
+            Some(s) => subnet_addr_for(s, 0),
+            None => addr_for(0),
+        };
         let params = sim.scenario.params.clone();
         let pub_reach = match sim.scenario.publisher.nat.to_ascii_lowercase().as_str() {
             "cone" => Reachability::Cone,
@@ -371,12 +378,30 @@ impl Sim {
             behaviour: Behaviour::Honest,
             started_at: None,
             port_per_peer: false,
+            lan_addr: None,
         });
         idx
     }
 
+    /// Whether node `j` sits in the /24 of the second address of node `i`.
+    fn on_lan_of(&self, i: NodeIdx, j: NodeIdx) -> bool {
+        let Some(lan) = self.nodes[i].lan_addr else {
+            return false;
+        };
+        let other = self.nodes[j].lan_addr.unwrap_or(self.nodes[j].addr);
+        match (lan.ip(), other.ip()) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..3] == b.octets()[..3],
+            _ => false,
+        }
+    }
+
     /// The address node `j` observes for node `i`.
     fn observed(&self, i: NodeIdx, j: NodeIdx) -> SocketAddr {
+        if self.on_lan_of(i, j) {
+            if let Some(lan) = self.nodes[i].lan_addr {
+                return lan;
+            }
+        }
         let a = self.nodes[i].addr;
         if self.nodes[i].port_per_peer {
             SocketAddr::new(a.ip(), MAPPED_PORT_BASE + j as u16)
@@ -391,7 +416,20 @@ impl Sim {
     /// the node through that port, and the public address of the NAT itself routes
     /// nowhere.
     fn route(&mut self, i: NodeIdx, to: SocketAddr) -> Option<NodeIdx> {
+        if let Some(&j) = self.lan_index.get(&to) {
+            if self.on_lan_of(j, i) {
+                return Some(j);
+            }
+            self.network.nat_drops += 1;
+            return None;
+        }
         if let Some(&j) = self.addr_index.get(&to) {
+            // The translated address of a node does not route from its own LAN:
+            // the translator does not hairpin.
+            if self.on_lan_of(j, i) {
+                self.network.nat_drops += 1;
+                return None;
+            }
             if !self.nodes[j].port_per_peer {
                 return Some(j);
             }
@@ -436,7 +474,10 @@ impl Sim {
             };
             // A detecting viewer behind a NAT knows its private address only. The
             // simulator routes by `addr`, which is what its peers observe.
-            let own_addr = if g.detect && reach != Reachability::Public {
+            let lan_addr = g.lan_subnet.map(|s| subnet_addr_for(s, idx));
+            let own_addr = if let Some(lan) = lan_addr {
+                lan
+            } else if g.detect && reach != Reachability::Public {
                 private_addr_for(idx)
             } else {
                 addr
@@ -455,7 +496,11 @@ impl Sim {
                     vec![self.bootstrap_addr()]
                 },
                 discovery: self.scenario.discovery,
-                reachability: if g.detect { None } else { Some(reach) },
+                reachability: if g.detect || lan_addr.is_some() {
+                    None
+                } else {
+                    Some(reach)
+                },
                 params: params.clone(),
                 seed: self
                     .scenario
@@ -470,6 +515,11 @@ impl Sim {
             let i = self.push_node(node, addr, g.label.clone());
             self.nodes[i].behaviour = Behaviour::parse(&g.behaviour);
             self.nodes[i].port_per_peer = g.detect && reach == Reachability::Symmetric;
+            if let Some(lan) = lan_addr {
+                self.nodes[i].lan_addr = Some(lan);
+                self.lan_index.insert(lan, i);
+                self.ip_index.entry(lan.ip()).or_insert(i);
+            }
             let join = offset_s + rng.random_range(g.join_s.min..=g.join_s.max);
             if self.nodes[i].behaviour == Behaviour::Collude {
                 // Colluders pair up within the group: each forges receipts for the next

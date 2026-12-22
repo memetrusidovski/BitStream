@@ -273,7 +273,7 @@ impl Node {
             body.extend_from_slice(sid.as_bytes());
             body.push(self.cfg.node_class as u8);
             body.extend_from_slice(&[0, 0, 0]);
-            let vb = self.validation_block(FrameType::JOIN, &body);
+            let vb = self.validation_block(c.addr.0, FrameType::JOIN, &body);
             self.send(
                 c.addr.0,
                 Channel::Udp,

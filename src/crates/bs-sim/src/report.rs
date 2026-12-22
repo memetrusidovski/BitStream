@@ -397,6 +397,10 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
         );
         facts.insert("nat_drops".into(), serde_json::json!(sim.network.nat_drops));
         facts.insert(
+            "vb_rejected".into(),
+            serde_json::json!(nodes.iter().map(|n| n.node.vb_rejected()).sum::<u64>()),
+        );
+        facts.insert(
             "balance_grants".into(),
             serde_json::json!(nodes
                 .iter()

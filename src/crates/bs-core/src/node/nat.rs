@@ -6,6 +6,7 @@
 //! peer without a reachable parent asks a RELAY_CAPABLE node for (Ch6 §6.3).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use bs_wire::frames::{
     PunchForward, PunchFrame, PunchRequest, RelayBind, RelayProposal, BIND_REJECTED,
@@ -17,6 +18,7 @@ use bs_wire::{
 };
 
 use super::Node;
+use crate::dht::prefix_key;
 use crate::forest::{ChildLink, ParentLink};
 use crate::io::{Channel, Event, PeerAddr};
 use crate::join::JoinState;
@@ -47,6 +49,10 @@ const PUNCH_INTERVAL: Duration = Duration::from_secs(1);
 const PUNCH_ANSWERED_MAX: usize = 64;
 /// PONG reflections kept to classify the NAT.
 const REFLECTIONS_MAX: usize = 32;
+/// Responders whose view of the own address is kept.
+const OBSERVERS_MAX: usize = 256;
+/// Addresses that a reflection can add a dynamic nonce for.
+const REFLECTED_BINDS_MAX: usize = 4;
 
 /// NAT state on a node.
 #[derive(Debug, Default)]
@@ -91,6 +97,12 @@ pub struct NatState {
     /// The address the identity was bound to before a rebind; reflections are judged
     /// against it so a rebound node still classifies its NAT.
     bound_addr: Option<PeerAddr>,
+    /// The own IP that each responder reflected, by the IP of the responder.
+    observed_by: BTreeMap<IpAddr, IpAddr>,
+    /// The dynamic nonce for each own IP that a peer observes (Ch2 §2.2.1).
+    nonces: BTreeMap<IpAddr, u64>,
+    /// Entries of `nonces` that a reflection added.
+    reflected_binds: usize,
     /// A SOURCE_INGRESS proposal waiting for the proposer's key (one PING round).
     pending_ingress: Option<PeerAddr>,
     /// Source: when the guardians were last asked for relays.
@@ -368,18 +380,70 @@ impl Node {
         //      behind a NAT must solve for the address they see.
         self.nat.bound_addr = Some(self.cfg.addr);
         self.cfg.addr = reflected.0;
-        let d = bs_crypto::pow::Difficulty {
-            c1: self.params.c1,
-            c2_min: self.params.c2_min,
-        };
-        let c2 = d.dynamic_required(self.swarm_size.max(2), self.cfg.node_class, false);
-        self.dyn_nonce = self.identity.solve_dynamic(self.cfg.addr.ip(), c2);
+        self.dyn_nonce = self.solve_dynamic_for(self.cfg.addr.ip());
+        self.nat_bind(self.cfg.addr.ip(), self.dyn_nonce);
         self.dht.registered = None;
         self.register_self();
         self.emit(Event::AddressRebound { addr: reflected.0 });
         if let Some(p) = self.nat.pending_ingress.take() {
             self.on_ingress_proposal(p);
         }
+    }
+
+    fn solve_dynamic_for(&self, ip: IpAddr) -> u64 {
+        let d = bs_crypto::pow::Difficulty {
+            c1: self.params.c1,
+            c2_min: self.params.c2_min,
+        };
+        let c2 = d.dynamic_required(self.swarm_size.max(2), self.cfg.node_class, false);
+        self.identity.solve_dynamic(ip, c2)
+    }
+
+    /// Keep the dynamic nonce for an own IP that the node binds itself.
+    pub(super) fn nat_bind(&mut self, ip: IpAddr, nonce: u64) {
+        self.nat.nonces.insert(ip, nonce);
+    }
+
+    /// Record the own IP that the responder at `from` observes, and bind the
+    /// identity to that IP too.
+    ///
+    /// WHY: Two peers can observe one node at two addresses: one peer on the LAN
+    ///      of the node, one peer past a NAT or a tunnel. One nonce satisfies one
+    ///      of the two peers only (Ch2 §2.2.3).
+    pub(super) fn note_observed(&mut self, from: PeerAddr, reflected: WireAddr) {
+        let ip = reflected.0.ip();
+        if ip.is_unspecified() {
+            return;
+        }
+        if !self.nat.nonces.contains_key(&ip) {
+            // SECURITY: A responder can reflect any address. The cap bounds the
+            //           puzzles and the memory that false reflections cost.
+            if self.nat.reflected_binds >= REFLECTED_BINDS_MAX {
+                return;
+            }
+            self.nat.reflected_binds += 1;
+            let nonce = self.solve_dynamic_for(ip);
+            self.nat.nonces.insert(ip, nonce);
+        }
+        if self.nat.observed_by.len() < OBSERVERS_MAX
+            || self.nat.observed_by.contains_key(&from.ip())
+        {
+            self.nat.observed_by.insert(from.ip(), ip);
+        }
+    }
+
+    /// The dynamic nonce for the own address that the peer at `to` observes.
+    ///
+    /// RULE: The reflection of the peer decides. Without one, a peer in the prefix
+    ///       of the first own address observes that address. Every other peer
+    ///       observes the address the identity is bound to.
+    pub(super) fn dyn_nonce_for(&self, to: PeerAddr) -> u64 {
+        let seen = self.nat.observed_by.get(&to.ip()).copied().or_else(|| {
+            let first = self.nat.bound_addr?.ip();
+            (prefix_key(first) == prefix_key(to.ip())).then_some(first)
+        });
+        seen.and_then(|ip| self.nat.nonces.get(&ip).copied())
+            .unwrap_or(self.dyn_nonce)
     }
 
     /// A PONG reflected our address: decide reachability after two responders.
@@ -412,6 +476,12 @@ impl Node {
         // RULE: One mapping equal to our own address is no NAT. One shared mapping is
         //       a cone. A mapping per responder is symmetric (Ch2 §2.1.3).
         let own = self.nat.bound_addr.unwrap_or(self.cfg.addr);
+        // WHY: A responder on the LAN of the node reflects the own address beside
+        //      the mapping that other responders reflect. That reflection crosses no
+        //      NAT and tells nothing about the mapping.
+        if seen.iter().any(|a| a.0 != own) {
+            seen.retain(|a| a.0 != own);
+        }
         let decided = if seen.len() == 1 && seen[0].0 == own {
             Reachability::Public
         } else if seen.len() == 1 {
@@ -495,7 +565,7 @@ impl Node {
         let mut body = Vec::with_capacity(64);
         body.extend_from_slice(&candidate.node_id.0);
         body.extend_from_slice(sid.as_bytes());
-        let vb = self.validation_block(FrameType::PUNCH_REQUEST, &body);
+        let vb = self.validation_block(referrer, FrameType::PUNCH_REQUEST, &body);
         let f = PunchFrame::Request(PunchRequest {
             validation: vb,
             target: candidate.node_id,
@@ -541,7 +611,7 @@ impl Node {
                 let mut fbody = Vec::with_capacity(90);
                 fbody.extend_from_slice(&requester.node_id.0);
                 fbody.extend_from_slice(r.stream_id.as_bytes());
-                let vb = self.validation_block(FrameType::PUNCH_REQUEST, &fbody);
+                let vb = self.validation_block(target, FrameType::PUNCH_REQUEST, &fbody);
                 let fwd = PunchFrame::Forward(PunchForward {
                     validation: vb,
                     requester,

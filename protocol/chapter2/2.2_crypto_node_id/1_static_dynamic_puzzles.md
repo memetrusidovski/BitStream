@@ -16,6 +16,8 @@ $$\text{Blake3}(\text{Blake3}(PK_{\text{node}} \parallel N_{\text{static}}) \par
 
 where $C_2$ is the dynamic difficulty parameter (default $C_2 = 12$). This must be re-solved whenever the node's external IP address changes (e.g., cell tower handover), binding the cryptographic identity to a specific physical network location in real time.
 
+**A node observed at several addresses holds one nonce per address.** Two peers can observe one node at different addresses: a peer on the same LAN sees the private address, and a peer beyond the router sees the mapped one. A verifier checks the puzzle against the source address it observes, so a single nonce satisfies one side only, and the other side rejects every frame that carries a Validation Block. The node therefore solves the dynamic puzzle once per address a peer reflects to it, keeps at most four such addresses beside the first, and sends each peer the nonce for the address that peer observes. The NodeID, the verifier and the wire format do not change. A peer that reflects a false address costs the node one puzzle and spoils only the frames sent to that peer.
+
 ### Adaptive Dynamic Difficulty
 
 The static puzzle is a one-time identity cost and keeps a fixed difficulty ($C_1 = 16$) at every scale. The dynamic puzzle, by contrast, is paid *repeatedly* — on every IP change — and its cost lands hardest exactly where the Sybil threat is smallest: a low-end mobile device (ARM Cortex-A53) spends ~40 ms per dynamic re-solve and may re-solve many times per session as it hops between WiFi and cellular, yet nobody Sybil-attacks a 5-viewer stream. $C_2$ therefore scales with the known swarm size (read from the DHT Stream Record, Ch2 §2.3):

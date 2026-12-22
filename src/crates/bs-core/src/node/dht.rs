@@ -432,7 +432,7 @@ impl Node {
             LookupKind::Node => FrameType::FIND_NODE,
             LookupKind::Value => FrameType::FIND_VALUE,
         };
-        let vb = self.validation_block(ty, &target);
+        let vb = self.validation_block(to, ty, &target);
         let req = FindFrame::Request(FindRequest {
             validation: vb,
             target: NodeId(target),
@@ -687,7 +687,7 @@ impl Node {
         body.push(want_relay as u8);
         body.push(0);
         for to in &targets {
-            let vb = self.validation_block(FrameType::GET_PEERS, &body);
+            let vb = self.validation_block(*to, FrameType::GET_PEERS, &body);
             let f = GetPeers {
                 validation: vb,
                 stream_id: sid,
@@ -861,9 +861,12 @@ impl Node {
         body.extend_from_slice(&[0, 0]);
         body.extend_from_slice(signature.as_bytes());
         for to in targets {
-            let vb =
-                self.identity
-                    .validation_block(FrameType::REGISTER_PEER, self.dyn_nonce, ts, &body);
+            let vb = self.identity.validation_block(
+                FrameType::REGISTER_PEER,
+                self.dyn_nonce_for(to),
+                ts,
+                &body,
+            );
             let f = RegisterPeer {
                 stream_id: sid,
                 validation: vb,
@@ -939,7 +942,7 @@ impl Node {
             .collect();
         let body = bs_wire::Encode::to_vec(&rec);
         for to in targets {
-            let vb = self.validation_block(FrameType::STORE_RECORD, &body);
+            let vb = self.validation_block(to, FrameType::STORE_RECORD, &body);
             self.dht.rpc_sent += 1;
             self.send(
                 to,

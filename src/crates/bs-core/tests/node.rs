@@ -1764,3 +1764,121 @@ fn a_far_child_gets_more_time_for_its_receipt() {
         "320 ms of round trip buys two segments: near {near:?}, far {far:?}"
     );
 }
+
+/// Ch2 §2.2.3: a verifier checks the dynamic puzzle against the source address it
+/// observes. A responder on the viewer's LAN observes the LAN address and a far
+/// responder observes a translated address. The viewer answers each peer with the
+/// nonce for the address that peer observes. The LAN reflection does not make the
+/// viewer SYMMETRIC (Ch2 §2.1.3).
+#[test]
+fn viewer_observed_at_two_addresses_satisfies_both_observers() {
+    use bs_core::{DiscoveryMode, Node, NodeConfig, Output, Params, Role};
+    use bs_crypto::pow::{verify_dynamic, Difficulty};
+    use bs_wire::{Encode, WireAddr};
+    use std::net::SocketAddr;
+
+    let params = Params::for_simulation();
+    let d = Difficulty {
+        c1: params.c1,
+        c2_min: params.c2_min,
+    };
+    let c2 = d.dynamic_required(2, NodeClass::Relay, false);
+    let lan: SocketAddr = "192.168.7.20:5000".parse().unwrap();
+    let translated: SocketAddr = "203.0.113.9:5000".parse().unwrap();
+    let lan_peer: SocketAddr = "192.168.7.9:4000".parse().unwrap();
+    let lan_stranger: SocketAddr = "192.168.7.30:4000".parse().unwrap();
+    let far_peer: SocketAddr = "198.51.100.4:4000".parse().unwrap();
+    let far_stranger: SocketAddr = "198.51.100.200:4000".parse().unwrap();
+    let stream_id = bs_wire::StreamId::ZERO;
+    let mut viewer = Node::new(NodeConfig {
+        role: Role::Viewer { top_layer: 2 },
+        node_class: NodeClass::Relay,
+        upload_kbps: 10_000,
+        addr: lan,
+        stream_id,
+        bootstrap: vec![lan_peer],
+        discovery: DiscoveryMode::Dht,
+        reachability: None,
+        params: params.clone(),
+        seed: 7,
+    });
+    let me = viewer.node_id();
+    let now = Instant::ZERO + secs(1.0);
+    viewer.handle(Input::Cmd(Command::Start), now);
+
+    let pong = |seed: u64, from: SocketAddr, reflected: SocketAddr| {
+        let id = identity_for(seed, from, &params);
+        let reflected = WireAddr(reflected);
+        Frame::Pong(Pong {
+            validation: id.validation_block(
+                FrameType::PONG,
+                id.solve_dynamic(from.ip(), c2),
+                now.as_micros(),
+                &reflected.to_vec(),
+            ),
+            reflected,
+        })
+    };
+    let ping = |seed: u64, from: SocketAddr| {
+        let id = identity_for(seed, from, &params);
+        Frame::Ping(Ping {
+            validation: id.validation_block(
+                FrameType::PING,
+                id.solve_dynamic(from.ip(), c2),
+                now.as_micros(),
+                stream_id.as_bytes(),
+            ),
+            stream_id,
+        })
+    };
+    let feed = |viewer: &mut Node, from: SocketAddr, frame: Frame| {
+        viewer.handle(
+            Input::Frame {
+                from,
+                channel: Channel::Udp,
+                frame,
+            },
+            now,
+        );
+        let mut rebound = None;
+        let mut answer = None;
+        while let Some(o) = viewer.poll_output() {
+            match o {
+                Output::Event(Event::AddressRebound { addr }) => rebound = Some(addr),
+                Output::Send {
+                    to,
+                    frame: Frame::Pong(p),
+                    ..
+                } if to == from => answer = Some(p.validation.dynamic_nonce),
+                _ => {}
+            }
+        }
+        (rebound, answer)
+    };
+
+    // The order of the three-machine run: the LAN responder first.
+    let (rebound, _) = feed(&mut viewer, lan_peer, pong(1, lan_peer, lan));
+    assert_eq!(rebound, None, "the LAN address is the own address");
+    let (rebound, _) = feed(&mut viewer, far_peer, pong(2, far_peer, translated));
+    assert_eq!(rebound, Some(translated));
+    assert_eq!(
+        viewer.reachability(),
+        bs_wire::Reachability::Cone,
+        "one mapping beside the LAN address is a cone, not a mapping per responder"
+    );
+
+    for (seed, from, seen) in [
+        (1, lan_peer, lan),
+        (2, far_peer, translated),
+        (3, lan_stranger, lan),
+        (4, far_stranger, translated),
+    ] {
+        let (_, nonce) = feed(&mut viewer, from, ping(seed, from));
+        let nonce = nonce.expect("the viewer answers a PING");
+        assert!(
+            verify_dynamic(&me, seen.ip(), nonce, c2).is_ok(),
+            "the PONG to {from} is bound to {}",
+            seen.ip()
+        );
+    }
+}

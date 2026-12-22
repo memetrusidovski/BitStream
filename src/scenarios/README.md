@@ -61,6 +61,7 @@ The `internet_*.toml` gates model paths the LAN gates never see.
 | Gate | What it models |
 |---|---|
 | `internet_nat_detect` | Viewers that detect their reachability on a network that translates addresses |
+| `two_observed_addresses` | Viewers that LAN peers observe at one address and far peers at another |
 | `internet_high_rtt` | Three regions, 150 to 300 ms between regions, a relay kill at 40 s |
 | `internet_far_swarm` | Every pair 200 to 300 ms apart, a relay kill at 40 s |
 | `internet_rtt_step` | Every path three times longer from 40 s |
@@ -77,6 +78,12 @@ detect = true       # the viewer starts with a private address and reads its
 [[viewers]]
 download_kbps = 5000.0   # limit on what the viewer receives; omit for no limit
 subnet = 3               # put the group in one private /24; omit for a /24 per viewer
+lan_subnet = 3           # give each viewer a second address in the /24 of `subnet = 3`;
+                         # nodes in that /24 observe and reach the viewer there, every
+                         # other node at a translated address
+
+[publisher]
+subnet = 3               # put the publisher in the same /24
 
 [[events]]
 kind = "set_rtt"    # multiply every path's base latency from at_s on
