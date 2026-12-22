@@ -74,6 +74,9 @@ nat = "cone"        # "public" | "cone" | "symmetric"
 detect = true       # the viewer starts with a private address and reads its
                     # reachability from PONG reflections
 
+[[viewers]]
+download_kbps = 5000.0   # limit on what the viewer receives; omit for no limit
+
 [[events]]
 kind = "set_rtt"    # multiply every path's base latency from at_s on
 at_s = 40.0

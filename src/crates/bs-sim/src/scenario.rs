@@ -180,6 +180,8 @@ pub struct ViewerGroup {
     pub class: String,
     /// Upload range (uniform).
     pub upload_kbps: Range,
+    /// Download capacity, kbps. `None` = no limit.
+    pub download_kbps: Option<f64>,
     /// Highest layer wanted.
     pub top_layer: u8,
     /// Join window (uniform arrival).
@@ -207,6 +209,7 @@ impl Default for ViewerGroup {
                 min: 10_000.0,
                 max: 10_000.0,
             },
+            download_kbps: None,
             top_layer: 2,
             join_s: Range { min: 1.0, max: 5.0 },
             leave_s: None,

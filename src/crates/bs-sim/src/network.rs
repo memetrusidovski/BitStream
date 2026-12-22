@@ -19,6 +19,12 @@ pub struct Endpoint {
     pub upload_kbps: u32,
     /// Egress busy until.
     pub egress_free_at: Instant,
+    /// Download capacity, kbps. 0 = no limit.
+    pub download_kbps: u32,
+    /// Ingress busy until.
+    pub ingress_free_at: Instant,
+    /// Datagrams dropped by ingress queue overflow.
+    pub ingress_drops: u64,
     /// Whether the host is up.
     pub alive: bool,
     /// Bytes sent, by media/control.
@@ -88,6 +94,9 @@ impl Network {
                 region,
                 upload_kbps,
                 egress_free_at: Instant::ZERO,
+                download_kbps: 0,
+                ingress_free_at: Instant::ZERO,
+                ingress_drops: 0,
                 alive: true,
                 tx_media: 0,
                 tx_control: 0,
@@ -283,6 +292,20 @@ impl Network {
             return Delivery::Dropped;
         }
         let mut arrival = e.egress_free_at + latency + jitter;
+        // Ingress serialisation at a receiver with a download limit.
+        if let Some(r) = self.endpoints.get_mut(&to).filter(|r| r.download_kbps > 0) {
+            let rx = Duration::from_secs_f64(
+                wire_bytes as f64 * 8.0 / (r.download_kbps as f64 * 1000.0),
+            );
+            let start = r.ingress_free_at.max(arrival);
+            if unreliable && start.duration_since(arrival).as_millis_f64() > self.spec.max_queue_ms
+            {
+                r.ingress_drops += 1;
+                return Delivery::Dropped;
+            }
+            r.ingress_free_at = start + rx;
+            arrival = r.ingress_free_at;
+        }
         if !unreliable {
             let k = (from, to, channel_code(channel));
             let tail = self.stream_tail.entry(k).or_insert(Instant::ZERO);
@@ -313,6 +336,18 @@ impl Network {
     pub fn regions(&self) -> u8 {
         self.spec.regions.max(1)
     }
+    /// Limit the download of a host. 0 removes the limit.
+    pub fn set_download(&mut self, addr: &SocketAddr, download_kbps: u32) {
+        if let Some(e) = self.endpoints.get_mut(addr) {
+            e.download_kbps = download_kbps;
+        }
+    }
+
+    /// Datagrams dropped by ingress queue overflow, over every host.
+    pub fn ingress_drops(&self) -> u64 {
+        self.endpoints.values().map(|e| e.ingress_drops).sum()
+    }
+
     /// Hosts with the most datagrams dropped by egress queue overflow: (addr, drops, upload_kbps).
     pub fn top_queue_drops(&self, n: usize) -> Vec<(SocketAddr, u64, u32)> {
         let mut v: Vec<(SocketAddr, u64, u32)> = self

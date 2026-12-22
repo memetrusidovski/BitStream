@@ -452,6 +452,9 @@ impl Sim {
                     .wrapping_add(idx as u64),
             });
             self.network.add(addr, region, upload, reach);
+            if let Some(d) = g.download_kbps {
+                self.network.set_download(&addr, d as u32);
+            }
             let i = self.push_node(node, addr, g.label.clone());
             self.nodes[i].behaviour = Behaviour::parse(&g.behaviour);
             self.nodes[i].port_per_peer = g.detect && reach == Reachability::Symmetric;

@@ -503,6 +503,10 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
     }
     let (_, _, qdrops, ldrops) = sim.network.totals();
     facts.insert("queue_drops".into(), serde_json::json!(qdrops));
+    facts.insert(
+        "ingress_drops".into(),
+        serde_json::json!(sim.network.ingress_drops()),
+    );
     {
         let top: Vec<serde_json::Value> = sim
             .network
