@@ -362,7 +362,7 @@ fn heartbeat_then_eviction() {
     assert!(lost[0].0 > ping.0, "ping precedes eviction");
     let evict_at = lost[0].0.duration_since(last_rx);
     assert!(
-        evict_at >= h.params.tau_evict_floor && evict_at < Duration::from_millis(600),
+        evict_at >= h.params.tau_evict_floor && evict_at < Duration::from_millis(900),
         "evicted after {evict_at} of silence"
     );
     assert!(

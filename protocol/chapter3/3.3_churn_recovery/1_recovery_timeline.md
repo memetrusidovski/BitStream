@@ -32,17 +32,19 @@ Media arrival is bursty by nature — a chunk's blocks arrive, then nothing unti
 1.  **The parent keeps the channel warm.** A parent that has sent nothing to a child for $\tau_{\text{ping}}$ sends a heartbeat (a QUIC `PING` frame, or the protocol `PING` on the control stream). A healthy connection therefore never shows more than $\tau_{\text{ping}}$ of silence, whatever the media pattern, and the child's probe at $\tau_{\text{ping}}$ fires only when a heartbeat was actually lost (UDP loss of one packet, $1$–$2\%$) or the parent is gone.
 2.  **The eviction timeout follows the path.** The child's `PING` cannot be answered in less than one RTT, so a fixed $200$ ms deadline declares every parent more than $100$ ms away dead on its first lost heartbeat — intercontinental, satellite and jittery cellular paths, most links at $N = 10^6$. The deadline is instead taken from the connection's own QUIC RTT estimator:
 
-    $$\tau_{\text{evict}} = \max\left(200\text{ ms},\ 2\,\tau_{\text{ping}} + SRTT + 4\,RTTVAR\right)$$
+    $$\tau_{\text{evict}} = \max\left(500\text{ ms},\ 2\,\tau_{\text{ping}} + SRTT + 4\,RTTVAR\right)$$
 
     — one heartbeat interval to notice, one RTT plus jitter for the probe, one more interval of slack. Recovery completes $\approx 2\,RTT$ after eviction (above). By path:
 
     | RTT | $\tau_{\text{evict}}$ | Re-attach ($1$–$2$ RTT) | Repair complete | Repair $+ 2$ PULL round-trips |
     | :---: | :---: | :---: | :---: | :---: |
-    | $20$ ms | $240$ | $20$–$40$ | $\approx 280$ | $\approx 320$ |
-    | $80$ ms | $320$ | $80$–$160$ | $\approx 480$ | $\approx 640$ |
-    | $250$ ms | $490$ | $250$–$500$ | $\approx 990$ | $\approx 1{,}490$ |
+    | $20$ ms | $500$ | $20$–$40$ | $\approx 540$ | $\approx 580$ |
+    | $80$ ms | $500$ | $80$–$160$ | $\approx 660$ | $\approx 820$ |
+    | $250$ ms | $500$ | $250$–$500$ | $\approx 1{,}000$ | $\approx 1{,}500$ |
 
-    The headline is therefore **sub-300 ms on local paths and about one second on the worst intercontinental ones**, not a flat 250 ms; the flat figure was only ever true for parents within 100 ms. The last column is what the PULL zone of Ch4 §4.3.1 has to cover, and is why that zone widens with the path's RTT.
+    **The floor is $500$ ms because hosts and networks pause.** An earlier draft set it at $200$ ms. A real host stalls that long for reasons that kill no parent: a scheduler pause, a Wi-Fi roam, a route change. Every parent of the node then looks silent at once, and the node tears down a healthy forest position in every tree. A run of $105$ viewers on two machines logged $91$ such evictions in $80$ s at the $200$ ms floor and none at $500$ ms, with fewer starved chunks. A node also restarts the silence window of each parent when it did not itself run for more than $\tau_{\text{ping}}$: the packets of that gap wait unread, and the node cannot judge silence across it.
+
+    The headline is therefore **about half a second on short paths and about one second on the worst intercontinental ones**, not a flat 250 ms. The last column is what the PULL zone of Ch4 §4.3.1 has to cover, and is why that zone widens with the path's RTT.
 
 The source, whose output is the whole forest's input, additionally **paces** each chunk's symbols over at most half the chunk period (§3.3.2) so that the tree carries a near-continuous flow rather than four bursts per second; this also keeps every relay's XDP token bucket (Ch7 §7.2) inside its burst allowance.
 

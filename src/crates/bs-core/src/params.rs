@@ -13,7 +13,7 @@ pub struct Params {
     // ---- B.1.1 Timeouts & intervals ----
     /// τ_ping: heartbeat after this much silence toward a child; child probes after it.
     pub tau_ping: Duration,
-    /// Floor of τ_evict: `max(200 ms, 2τ_ping + SRTT + 4·RTTVAR)`.
+    /// Floor of τ_evict: `max(500 ms, 2τ_ping + SRTT + 4·RTTVAR)`.
     pub tau_evict_floor: Duration,
     /// Source pacing: a chunk's symbols leave over at most this fraction of the chunk period.
     pub source_pacing_fraction: f64,
@@ -203,7 +203,7 @@ impl Default for Params {
     fn default() -> Self {
         Self {
             tau_ping: Duration::from_millis(100),
-            tau_evict_floor: Duration::from_millis(200),
+            tau_evict_floor: Duration::from_millis(500),
             source_pacing_fraction: 0.5,
             tau_tft: Duration::from_millis(500),
             tau_gossip: Duration::from_millis(1000),
@@ -412,7 +412,8 @@ impl Params {
 mod tests {
     use super::*;
 
-    /// App B: τ_evict = 240 ms at 20 ms RTT, 320 at 80, 490 at 250 (RTTVAR = RTT/4 assumed).
+    /// App B: τ_evict is the 500 ms floor at 20 and 80 ms RTT and follows the path
+    /// above it (RTTVAR = RTT/4 assumed).
     #[test]
     fn tau_evict_examples() {
         let p = Params::default();
@@ -420,13 +421,13 @@ mod tests {
             p.tau_evict(Duration::from_millis(rtt), Duration::from_millis(rtt / 4))
                 .as_millis()
         };
-        assert_eq!(f(20), 240);
-        assert_eq!(f(80), 360); // 200 + 80 + 80
+        assert_eq!(f(20), 500);
+        assert_eq!(f(80), 500);
         assert_eq!(f(250), 698); // 200 + 250 + 4·62 (integer µs arithmetic)
         assert_eq!(
             p.tau_evict(Duration::from_millis(0), Duration::ZERO)
                 .as_millis(),
-            200
+            500
         );
     }
 

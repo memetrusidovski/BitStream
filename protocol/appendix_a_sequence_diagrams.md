@@ -63,7 +63,7 @@ sequenceDiagram
     Note over Child: T = 0ms (Timer starts)
     Note over Child: T = 100ms (Gap detected)
     Child->>Dead: UDP PING (Type 0x01)
-    Note over Child: T = τ_evict (probe times out; RTT-scaled, ≥ 200 ms)
+    Note over Child: T = τ_evict (probe times out; RTT-scaled, ≥ 500 ms)
     Note over Child: Tree 2 enters CHURN_REPAIR<br/>Other trees keep streaming; evict dead parent for tree 2
     Child->>Child: Select best relay of Slice 2 from per-tree pool P_2
     

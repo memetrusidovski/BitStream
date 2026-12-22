@@ -8,7 +8,7 @@ To ensure uniform behavior across different implementations, the protocol define
 | Parameter | Default Value | Unit | Description |
 | :--- | :---: | :---: | :--- |
 | $\tau_{\text{ping}}$ | $100$ | ms | A parent sends a heartbeat whenever it has sent nothing to a child for this long; a child probes after this much silence (Ch3 §3.3) |
-| $\tau_{\text{evict}}$ | $\max(200,\ 2\tau_{\text{ping}} + SRTT + 4\,RTTVAR)$ | ms | Parent declared dead after this much total silence, from the connection's QUIC RTT estimator; $240$ ms at 20 ms RTT, $320$ at 80, $490$ at 250 (Ch3 §3.3) |
+| $\tau_{\text{evict}}$ | $\max(500,\ 2\tau_{\text{ping}} + SRTT + 4\,RTTVAR)$ | ms | Parent declared dead after this much total silence, from the connection's QUIC RTT estimator; the $500$ ms floor holds up to about 250 ms RTT (Ch3 §3.3) |
 | Source pacing | $\le 1/2$ | chunk period | A chunk's symbols leave the source spread over at most half the 250 ms chunk period (Ch3 §3.3.2) |
 | Receipt deadline | $1$ | segment | A child's receipt for segment $k$, tree $m$ is due before the parent sends the first block of segment $k+2$; choke at the next TFT cycle, evict after 3 consecutive unreceipted segments (Ch5 §5.2.1) |
 | $\tau_{\text{tft}}$ | $500$ | ms | Tit-for-Tat unchoking evaluation cycle |
