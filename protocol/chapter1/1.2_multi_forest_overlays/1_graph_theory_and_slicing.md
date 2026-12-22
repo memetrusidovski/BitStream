@@ -38,6 +38,12 @@ where:
 
 $\Omega_v$ is $1.15$ at the clean-link parity floor and $1.42$ at the $30\%$ parity ceiling. It is recomputed once per segment, when parity is; a $K_v(m)$ that **falls** is honoured by releasing children through the drain path (§2.2 *The Drain Path*, `DRAIN_NOTICE` reason `CAPACITY`), never by dropping them. Because a rise in loss now *reduces* the slot count rather than only raising egress, the parity loop is damped: oversubscription → loss → more parity → fewer slots → less egress, instead of the positive feedback an overhead-blind count produces.
 
+**One slot per tree comes first.** The formula splits the tree budget evenly across the $t_v$ assigned trees. The trees do not cost the same: on the reference ladder a child of Tree 3 costs twice a child of Tree 1. The even split can therefore leave an assigned tree with $K_v(m) = 0$ while the tree budget covers one child in every assigned tree ($\sum_m B_m \Omega_v$). Such a node takes one slot in each tree and splits the remainder evenly:
+
+$$K_v(m) = 1 + \left\lfloor \frac{(1 - r_{\text{pull}})\, u_v - \sum_{j} B_j \Omega_v}{t_v \cdot B_m \cdot \Omega_v} \right\rfloor$$
+
+The rule matters at the source, which is assigned every tree and is the only root each tree has. A $12$ Mbps source on the reference ladder has $3.4$ Mbps per tree, and a child in Tree 3 costs $3.45$ Mbps. The even split gives it $1$, $1$ and $0$ slots, and the top layer reaches no viewer, although one child per tree costs $6.9$ Mbps in total. A source below $\sum_m B_m \Omega_v$ cannot push every layer under any split, and an implementation warns the publisher.
+
 ### The Two Budgets, Each Owned by One Expression
 
 A relay's upload is split once, into a **tree budget** $(1 - r_{\text{pull}})\,u_v$ and a **PULL reserve** $r_{\text{pull}}\,u_v$. Each has several consumers in several chapters, and each has exactly one expression that owns its total:

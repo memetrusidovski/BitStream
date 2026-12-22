@@ -581,6 +581,8 @@ impl Node {
         let bridge_load = self.bridge_load_kbps();
         let upload = self.cfg.upload_kbps.saturating_sub(bridge_load);
         let bridge_counts: Vec<u16> = self.trees.iter().map(|t| self.bridge_count(t.id)).collect();
+        let mut assigned = Vec::with_capacity(assigned_count as usize);
+        let mut rates = Vec::with_capacity(assigned_count as usize);
         for (i, t) in self.trees.iter_mut().enumerate() {
             if !t.assigned {
                 t.k_v = bridge_counts[i];
@@ -596,9 +598,13 @@ impl Node {
                         .map(|i| i.bitrate_kbps)
                 })
                 .unwrap_or(0);
-            let b = t.slot_rate(declared);
+            assigned.push(i);
+            rates.push(t.slot_rate(declared));
+        }
+        let own = self.params.slots_per_tree(upload, &rates, parity);
+        for (i, k) in assigned.into_iter().zip(own) {
             // Bridge slots are paid from the bridge budget, on top of the tree's own.
-            t.k_v = self.params.slots(upload, assigned_count, b, parity) + bridge_counts[i];
+            self.trees[i].k_v = k + bridge_counts[i];
         }
         self.balance_split_slots(&matrix, upload, parity, &bridge_counts);
         // A K_v(m) that fell (parity rose, or the mean moved with the child set) is

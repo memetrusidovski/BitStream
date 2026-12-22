@@ -777,6 +777,9 @@ async fn main() -> anyhow::Result<()> {
                 };
                 (media, ladder(&l)?)
             };
+            let run_params = params(cli.sim_pow, cli.parity);
+            let upload_floor =
+                run_params.source_upload_floor_kbps(lad.total_kbps(), cli.parity as f64);
             let cfg = RunConfig {
                 role: Role::Publisher {
                     ladder: lad.clone(),
@@ -792,7 +795,7 @@ async fn main() -> anyhow::Result<()> {
                 upload_kbps,
                 ladder: lad,
                 media,
-                params: params(cli.sim_pow, cli.parity),
+                params: run_params,
                 seed,
                 identity,
                 duration_s,
@@ -814,6 +817,14 @@ async fn main() -> anyhow::Result<()> {
                      --upload-kbps with the real uplink, or the publisher takes more \
                      children than it can feed",
                     upload_kbps / 1000
+                );
+            }
+            if upload_kbps < upload_floor {
+                eprintln!(
+                    "upload capacity {} kbps is below the {} kbps this stream needs to \
+                     reach one viewer on every layer: the top layers will not play. \
+                     Lower the bitrate or raise --upload-kbps",
+                    upload_kbps, upload_floor
                 );
             }
             stop_on_signal(vec![h.stop.clone()]);

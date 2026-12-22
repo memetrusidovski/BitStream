@@ -363,6 +363,45 @@ impl Params {
         k.floor().clamp(0.0, u16::MAX as f64) as u16
     }
 
+    /// Per-tree slot counts of a node assigned to every tree in `bitrates_kbps`.
+    ///
+    /// Each tree gets the even split of `slots`. The split can leave a tree with no
+    /// slot although the budget pays for one child in every tree. Each tree then
+    /// takes one slot first and the remainder is split evenly (Ch1 §1.2.1 §1.3).
+    pub fn slots_per_tree(
+        &self,
+        upload_kbps: u32,
+        bitrates_kbps: &[u16],
+        mean_parity: f64,
+    ) -> Vec<u16> {
+        let count = bitrates_kbps.len() as u32;
+        let even: Vec<u16> = bitrates_kbps
+            .iter()
+            .map(|b| self.slots(upload_kbps, count, *b, mean_parity))
+            .collect();
+        if even.iter().all(|k| *k > 0) || bitrates_kbps.contains(&0) {
+            return even;
+        }
+        let omega = (1.0 + mean_parity / bs_wire::consts::K_BLOCK as f64) * (1.0 + self.f_frame);
+        let budget = (1.0 - self.r_pull - self.slot_headroom) * upload_kbps as f64;
+        let one_each: f64 = bitrates_kbps.iter().map(|b| *b as f64 * omega).sum();
+        if one_each > budget {
+            return even;
+        }
+        let share = (budget - one_each) / count as f64;
+        bitrates_kbps
+            .iter()
+            .map(|b| 1 + (share / (*b as f64 * omega)).floor() as u16)
+            .collect()
+    }
+
+    /// Upload, in kbps, below which a source cannot push a stream of `total_kbps`
+    /// to one child in every tree (Ch1 §1.2.1 §1.3).
+    pub fn source_upload_floor_kbps(&self, total_kbps: u32, mean_parity: f64) -> u32 {
+        let omega = (1.0 + mean_parity / bs_wire::consts::K_BLOCK as f64) * (1.0 + self.f_frame);
+        (total_kbps as f64 * omega / (1.0 - self.r_pull - self.slot_headroom)).ceil() as u32
+    }
+
     /// Leaf share `R_leaf(m) = ⌈0.2 · K_v(m)⌉`.
     pub fn leaf_slots(&self, k_v: u16) -> u16 {
         (self.leaf_share * k_v as f64).ceil() as u16
@@ -433,5 +472,22 @@ mod tests {
         assert_eq!(p.leaf_slots(6), 2);
         assert_eq!(p.leaf_slots(1), 1);
         assert_eq!(p.leaf_slots(0), 0);
+    }
+
+    /// A 12 Mbps source on the reference ladder seats one child in every tree.
+    #[test]
+    fn slots_per_tree_seats_every_tree() {
+        let p = Params::default();
+        let ladder = [1500, 1500, 3000];
+        assert_eq!(p.slots(12_000, 3, 3000, 1.0), 0);
+        assert_eq!(p.slots_per_tree(12_000, &ladder, 1.0), vec![1, 1, 1]);
+        // Below one child per tree the even split stands.
+        assert_eq!(p.slots_per_tree(7_000, &ladder, 1.0), vec![1, 1, 0]);
+        // A node with a slot in every tree keeps the even split.
+        let even: Vec<u16> = ladder
+            .iter()
+            .map(|b| p.slots(100_000, 3, *b, 1.0))
+            .collect();
+        assert_eq!(p.slots_per_tree(100_000, &ladder, 1.0), even);
     }
 }

@@ -1,0 +1,31 @@
+# A source at twice the stream rate. The even split of its upload leaves Tree 3
+# without a slot, so it must take one slot in every tree first (Ch1 §1.2.1 §1.3).
+# Found on a two-machine run with a 12 Mbps publisher: no viewer played the top layer.
+seed = 1
+duration_s = 90.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 12000
+
+[[viewers]]
+label = "relays"
+count = 30
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 9.0 }
+
+[network]
+regions = 1
+loss = 0.0
+
+[kpis]
+psr_max = 0.01
+# One root slot per tree: each tree grows one warm-up window per level.
+sjl_mean_max_s = 10.0
+sjl_p95_max_s = 16.0
+repair_p95_max_s = 6.0
+
+[kpis.facts_min]
+"attached_all:relays" = 0.9
