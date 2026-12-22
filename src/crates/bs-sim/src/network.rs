@@ -297,14 +297,20 @@ impl Network {
             let rx = Duration::from_secs_f64(
                 wire_bytes as f64 * 8.0 / (r.download_kbps as f64 * 1000.0),
             );
+            let bound = Duration::from_secs_f64(self.spec.max_queue_ms / 1000.0);
             let start = r.ingress_free_at.max(arrival);
-            if unreliable && start.duration_since(arrival).as_millis_f64() > self.spec.max_queue_ms
-            {
-                r.ingress_drops += 1;
-                return Delivery::Dropped;
+            if start.duration_since(arrival) > bound {
+                if unreliable {
+                    r.ingress_drops += 1;
+                    return Delivery::Dropped;
+                }
+                // A reliable frame past the bound is sent again by its sender. It
+                // arrives late and takes no place in the queue.
+                arrival = arrival + bound + rx;
+            } else {
+                r.ingress_free_at = start + rx;
+                arrival = r.ingress_free_at;
             }
-            r.ingress_free_at = start + rx;
-            arrival = r.ingress_free_at;
         }
         if !unreliable {
             let k = (from, to, channel_code(channel));
