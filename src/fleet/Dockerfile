@@ -1,6 +1,6 @@
 # Multi-stage build for the BitStream peer runtime (bs-node).
 # Stage 1: build bsnode in release mode.
-FROM rust:1-bookworm AS builder
+FROM rust:1.98-bookworm AS builder
 WORKDIR /build
 COPY . .
 RUN cargo build --release -p bs-node
