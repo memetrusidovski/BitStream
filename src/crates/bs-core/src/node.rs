@@ -436,7 +436,17 @@ impl Node {
 
     /// Feed one input at time `now`.
     pub fn handle(&mut self, input: Input, now: Instant) {
+        let idle = now.duration_since(self.now);
         self.now = now;
+        // RULE: A node that did not run for longer than τ_ping cannot judge silence.
+        //       The packets of the gap wait unread, so each parent gets a new window.
+        if idle > self.params.tau_ping {
+            for t in &mut self.trees {
+                if let Some(p) = t.parent.as_mut() {
+                    p.last_rx = now;
+                }
+            }
+        }
         if self.state == Lifecycle::Terminated {
             return;
         }
@@ -2223,16 +2233,18 @@ impl Node {
         let Some(p) = self.trees[idx].detach_parent(self.now) else {
             return;
         };
+        self.nat_parent_lost(tree, p.addr);
+        self.maybe_close_session(p.addr);
+        // RULE: A parent that leaves after STREAM_END is no loss. The publisher
+        //       exits then, and the stream needs no repair.
+        if self.ending {
+            return;
+        }
         self.emit(Event::ParentLost {
             tree: tree.0,
             parent: p.node_id,
             reason: reason.into(),
         });
-        self.nat_parent_lost(tree, p.addr);
-        self.maybe_close_session(p.addr);
-        if self.ending {
-            return; // the stream is over; nothing to repair
-        }
         self.trees[idx].repairing = true;
         if self.trees[idx].wants_parent() {
             self.begin_probing(tree);
