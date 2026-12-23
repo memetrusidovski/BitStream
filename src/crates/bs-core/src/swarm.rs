@@ -14,6 +14,39 @@ use bytes::Bytes;
 use crate::params::Params;
 use crate::time::{Duration, Instant};
 
+/// Orphan blocks held at once.
+///
+/// SECURITY: An orphan costs up to `ORPHAN_SYMBOLS_MAX` symbols of memory and no
+///           manifest vouches for it. A full table refuses new blocks, so a flood
+///           cannot evict the orphans of an honest parent.
+const ORPHANS_MAX: usize = 256;
+/// Symbols one orphan block keeps.
+const ORPHAN_SYMBOLS_MAX: usize = 64;
+/// How long an orphan block waits for its manifest.
+const ORPHAN_TTL: Duration = Duration::from_secs(4);
+
+/// The peers that sent the symbols of one block.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Suppliers {
+    first: Option<NodeId>,
+    mixed: bool,
+}
+
+impl Suppliers {
+    fn note(&mut self, from: NodeId) {
+        match self.first {
+            None => self.first = Some(from),
+            Some(f) if f != from => self.mixed = true,
+            Some(_) => {}
+        }
+    }
+
+    /// The one peer that sent every symbol, if a single peer did.
+    fn sole(&self) -> Option<NodeId> {
+        self.first.filter(|_| !self.mixed)
+    }
+}
+
 /// State of one block.
 #[derive(Debug)]
 pub enum BlockSlot {
@@ -25,6 +58,8 @@ pub enum BlockSlot {
         proof: Option<(Vec<Hash>, u8, NodeId)>,
         /// Verification attempts that failed (poisoned data from a parent).
         failures: u8,
+        /// Who sent the symbols so far.
+        suppliers: Suppliers,
     },
     /// Verified bytes with the Merkle siblings, kept so the block can be served
     /// on the pull path (`BLOCK_TRANSMISSION` carries the proof inline).
@@ -209,7 +244,7 @@ pub struct SwarmBuffer {
 
 #[derive(Debug, Default)]
 struct OrphanBlock {
-    symbols: Vec<(u16, Bytes)>,
+    symbols: Vec<(u16, Bytes, NodeId)>,
     proof: Option<(Vec<Hash>, u8, NodeId)>,
     since: Option<Instant>,
 }
@@ -370,6 +405,7 @@ impl SwarmBuffer {
                     collector: SymbolCollector::new(),
                     proof: None,
                     failures: 0,
+                    suppliers: Suppliers::default(),
                 })
                 .collect(),
         };
@@ -405,8 +441,8 @@ impl SwarmBuffer {
                 if let Some((sib, d, from)) = o.proof {
                     let _ = self.add_proof(seg, idx, sib, d, from, now);
                 }
-                for (esi, p) in o.symbols {
-                    let _ = self.add_symbol(seg, idx, esi, p, now);
+                for (esi, p, from) in o.symbols {
+                    let _ = self.add_symbol(seg, idx, esi, p, from, now);
                 }
             }
         }
@@ -447,8 +483,7 @@ impl SwarmBuffer {
     ) -> bool {
         match self.chunk_mut(seg, idx.chunk()) {
             None => {
-                if seg > self.played_through {
-                    let o = self.orphans.entry((seg.0, idx.0)).or_default();
+                if let Some(o) = self.orphan_mut(seg, idx) {
                     o.proof = Some((siblings, sender_depth, from));
                     o.since.get_or_insert(now);
                 }
@@ -468,22 +503,34 @@ impl SwarmBuffer {
         }
     }
 
-    /// Record a symbol. Returns `true` if the block is now ready to verify
-    /// (enough symbols and a proof).
+    /// The orphan entry of a block with no manifest, or `None` if the table
+    /// refuses the block.
+    fn orphan_mut(&mut self, seg: SegmentSeq, idx: BlockIndex) -> Option<&mut OrphanBlock> {
+        let key = (seg.0, idx.0);
+        if seg <= self.played_through
+            || (self.orphans.len() >= ORPHANS_MAX && !self.orphans.contains_key(&key))
+        {
+            return None;
+        }
+        Some(self.orphans.entry(key).or_default())
+    }
+
+    /// Record a symbol that `from` sent. Returns `true` if the block is now ready
+    /// to verify (enough symbols and a proof).
     pub fn add_symbol(
         &mut self,
         seg: SegmentSeq,
         idx: BlockIndex,
         esi: u16,
         payload: Bytes,
+        from: NodeId,
         now: Instant,
     ) -> bool {
         match self.chunk_mut(seg, idx.chunk()) {
             None => {
-                if seg > self.played_through {
-                    let o = self.orphans.entry((seg.0, idx.0)).or_default();
-                    if o.symbols.len() < 64 {
-                        o.symbols.push((esi, payload));
+                if let Some(o) = self.orphan_mut(seg, idx) {
+                    if o.symbols.len() < ORPHAN_SYMBOLS_MAX {
+                        o.symbols.push((esi, payload, from));
                     }
                     o.since.get_or_insert(now);
                 }
@@ -491,9 +538,13 @@ impl SwarmBuffer {
             }
             Some(cb) => match cb.blocks.get_mut(idx.j() as usize) {
                 Some(BlockSlot::Pending {
-                    collector, proof, ..
+                    collector,
+                    proof,
+                    suppliers,
+                    ..
                 }) => {
                     let _ = collector.add(esi, payload);
+                    suppliers.note(from);
                     collector.is_complete() && proof.is_some()
                 }
                 _ => false,
@@ -546,6 +597,7 @@ impl SwarmBuffer {
             collector,
             proof,
             failures,
+            suppliers,
         }) = cb.blocks.get_mut(j)
         else {
             return Ok(None);
@@ -573,7 +625,11 @@ impl SwarmBuffer {
             *failures = failures.saturating_add(1);
             *collector = SymbolCollector::new();
             *proof = None;
-            return Err((e, Some(from)));
+            // SECURITY: Blame the proof sender only if that peer sent every symbol
+            //           too. One false symbol from a second peer fails the block.
+            let who = suppliers.sole().filter(|s| *s == from);
+            *suppliers = Suppliers::default();
+            return Err((e, who));
         }
         cb.blocks[j] = BlockSlot::Verified {
             bytes: bytes.clone(),
@@ -645,6 +701,17 @@ impl SwarmBuffer {
         out
     }
 
+    /// Drop orphan blocks that are played past or older than `ORPHAN_TTL`.
+    pub fn gc_orphans(&mut self, now: Instant) {
+        let floor = self.played_through;
+        self.orphans.retain(|(s, _), o| {
+            SegmentSeq(*s) > floor
+                && o.since
+                    .map(|t| now.duration_since(t) < ORPHAN_TTL)
+                    .unwrap_or(true)
+        });
+    }
+
     /// Drop segments beyond the retention window and stale orphans.
     pub fn gc(&mut self, now: Instant) {
         let retain = self.retain;
@@ -656,12 +723,7 @@ impl SwarmBuffer {
         });
         let floor = self.played_through;
         self.late_source.retain(|(s, _), _| SegmentSeq(*s) > floor);
-        self.orphans.retain(|(s, _), o| {
-            SegmentSeq(*s) > floor
-                && o.since
-                    .map(|t| now.duration_since(t) < Duration::from_secs(4))
-                    .unwrap_or(true)
-        });
+        self.gc_orphans(now);
     }
 
     /// Whether playout has anchored (first manifest seen).

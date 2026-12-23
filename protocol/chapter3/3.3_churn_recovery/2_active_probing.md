@@ -1,6 +1,6 @@
 # 2. Active Probing Mechanics
 
-The following event-driven algorithm runs continuously as part of the peer's low-latency execution thread, **once per subscribed tree**, to enforce the timeline of §1. `LastReceivedTime` counts *any* packet from the parent — media, heartbeat or control — and `TauEvict` is the RTT-scaled deadline of §1, read from the connection's QUIC estimator:
+The following event-driven algorithm runs continuously as part of the peer's low-latency execution thread, **once per subscribed tree**, to enforce the timeline of §1. `LastReceivedTime` counts *any* packet from the parent — media, heartbeat or control — that arrives on the open session with the parent. On plain UDP only two packets count: a `PING`, or a `PONG` that answers a `PING` the peer sent, whose signature verifies under the parent's NodeID. `TauEvict` is the RTT-scaled deadline of §1, read from the connection's QUIC estimator:
 
 ```text
 Algorithm: Localized Churn Recovery

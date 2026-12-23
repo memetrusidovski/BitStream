@@ -18,6 +18,16 @@ use crate::io::{Channel, Event, PeerAddr};
 use crate::time::{Duration, Instant};
 use crate::Lifecycle;
 
+/// Hops of a SHUFFLE walk (Ch3 §3.2.1).
+const SHUFFLE_TTL: u8 = 3;
+/// Joiners that can wait for their session at once.
+///
+/// SECURITY: A JOIN proves no source address. A full table refuses new joiners
+///           until entries expire, so a flood of JOINs evicts no joiner.
+const PENDING_JOINERS_MAX: usize = 256;
+/// How long a JOIN waits for the session of its sender.
+const PENDING_JOIN_TTL: Duration = Duration::from_secs(10);
+
 /// One Active Set member.
 #[derive(Debug, Clone)]
 pub struct ActivePeer {
@@ -41,7 +51,7 @@ pub struct MembershipState {
     /// Contacts we sent JOIN to and are waiting on.
     pub join_contacts: BTreeSet<PeerAddr>,
     /// Joiners that sent us JOIN and whose session is not open yet.
-    pub pending_joiners: BTreeMap<PeerAddr, Join>,
+    pub pending_joiners: BTreeMap<PeerAddr, (Join, Instant)>,
     /// Peers we are opening a session to in order to send NEIGHBOR(TreeID = 0).
     pub pending_neighbor: BTreeSet<PeerAddr>,
     /// When JOINING began.
@@ -119,7 +129,6 @@ impl Node {
         {
             self.source_record = Some(r);
         }
-        self.note_prefix(r.addr.0.ip());
         let known_active = self
             .membership
             .active
@@ -227,6 +236,9 @@ impl Node {
         }
         if now >= self.membership.next_gossip {
             self.membership.next_gossip = now + self.params.tau_gossip;
+            self.membership
+                .pending_joiners
+                .retain(|_, (_, at)| now.duration_since(*at) < PENDING_JOIN_TTL);
             self.gossip_round();
             self.refill_pools();
         }
@@ -304,14 +316,23 @@ impl Node {
         if open {
             self.admit_joiner(from, &j);
         } else {
-            self.membership.pending_joiners.insert(from, j);
+            let now = self.now;
+            let pending = &mut self.membership.pending_joiners;
+            if pending.len() >= PENDING_JOINERS_MAX {
+                pending.retain(|_, (_, at)| now.duration_since(*at) < PENDING_JOIN_TTL);
+            }
+            if pending.len() < PENDING_JOINERS_MAX || pending.contains_key(&from) {
+                pending.insert(from, (j, now));
+            }
         }
     }
 
     /// Session to a pending joiner opened.
     pub(super) fn membership_session_opened(&mut self, peer: PeerAddr) {
-        if let Some(j) = self.membership.pending_joiners.remove(&peer) {
-            self.admit_joiner(peer, &j);
+        if let Some((j, at)) = self.membership.pending_joiners.remove(&peer) {
+            if self.now.duration_since(at) < PENDING_JOIN_TTL {
+                self.admit_joiner(peer, &j);
+            }
         }
     }
 
@@ -468,7 +489,9 @@ impl Node {
         if fj.origin.node_id == self.node_id() {
             return;
         }
-        let hops = self.params.ttl_active.saturating_sub(fj.ttl);
+        // SECURITY: The sender sets the TTL. The walk is never longer than `ttl_active`.
+        let ttl = fj.ttl.min(self.params.ttl_active);
+        let hops = self.params.ttl_active.saturating_sub(ttl);
         if hops >= fj.pr_gossip {
             self.passive_insert(fj.origin);
         }
@@ -479,7 +502,7 @@ impl Node {
             .copied()
             .filter(|p| *p != from && *p != fj.origin.addr.0)
             .collect();
-        if fj.ttl == 0 || others.is_empty() {
+        if ttl == 0 || others.is_empty() {
             // Leaf of the walk: connect to the origin and ask for membership.
             if !self.membership.active.contains_key(&fj.origin.addr.0) {
                 self.open_session(fj.origin.addr.0);
@@ -490,7 +513,7 @@ impl Node {
         let next = others[self.rng.random_range(0..others.len())];
         let fwd = ForwardJoin {
             origin: fj.origin,
-            ttl: fj.ttl - 1,
+            ttl: ttl - 1,
             pr_gossip: fj.pr_gossip,
         };
         self.send(next, Channel::Control, Frame::ForwardJoin(fwd), None);
@@ -535,7 +558,7 @@ impl Node {
         records.push(self.self_record());
         let f = Shuffle {
             origin: me,
-            ttl: 3,
+            ttl: SHUFFLE_TTL,
             wanted_trees: wanted,
             records,
         };
@@ -545,14 +568,16 @@ impl Node {
     /// SHUFFLE: integrate, then forward (ttl > 0) or answer (ttl == 0).
     pub(super) fn on_shuffle(&mut self, from: PeerAddr, s: Shuffle) {
         self.membership.shuffles += 1;
-        self.note_referrer(&s.records, from);
         for r in &s.records {
             self.passive_insert(*r);
         }
+        self.note_referrer(&s.records, from);
         if let Some(a) = self.membership.active.get_mut(&from) {
             a.wants = s.wanted_trees;
         }
-        if s.ttl == 0 {
+        // SECURITY: The sender sets the TTL. The walk is never longer than `SHUFFLE_TTL`.
+        let ttl = s.ttl.min(SHUFFLE_TTL);
+        if ttl == 0 {
             self.send_exchange(from, s.wanted_trees);
             return;
         }
@@ -569,7 +594,7 @@ impl Node {
         let next = others[self.rng.random_range(0..others.len())];
         let fwd = Shuffle {
             origin: s.origin,
-            ttl: s.ttl - 1,
+            ttl: ttl - 1,
             wanted_trees: s.wanted_trees,
             records: s.records,
         };
@@ -630,10 +655,10 @@ impl Node {
         a.seq_in_max = g.sequence;
         a.wants = g.wanted_trees;
         self.membership.exchanges += 1;
-        self.note_referrer(&g.records, from);
         for r in &g.records {
             self.passive_insert(*r);
         }
+        self.note_referrer(&g.records, from);
     }
 
     /// Pools below the floor for a full gossip round re-query discovery, at most

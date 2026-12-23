@@ -1904,7 +1904,8 @@ fn viewer_observed_at_two_addresses_satisfies_both_observers() {
         upload_kbps: 10_000,
         addr: lan,
         stream_id,
-        bootstrap: vec![lan_peer],
+        // RULE: A PONG counts only from an address the viewer sent a PING to.
+        bootstrap: vec![lan_peer, far_peer],
         discovery: DiscoveryMode::Dht,
         reachability: None,
         params: params.clone(),

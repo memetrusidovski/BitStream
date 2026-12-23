@@ -83,6 +83,8 @@ struct ChokeEntry {
 pub struct IncentiveState {
     /// Public keys (and static nonces) learned from validation blocks, by NodeID.
     pub known_keys: BTreeMap<NodeId, (PublicKeyBytes, u64)>,
+    /// The NodeIDs of `known_keys`, oldest first.
+    key_order: VecDeque<NodeId>,
     // ---- downloader side
     delivered: BTreeMap<(u32, u8, PeerAddr), Delivered>,
     /// Keys already receipted: a second receipt for a key would be an equivocation.
@@ -128,6 +130,8 @@ pub(super) use crate::dht::prefix_key;
 const RECEIPT_GRACE_RTT: crate::time::Duration = crate::time::Duration::from_millis(150);
 /// Most extra segments a far child gets for its receipt.
 const RECEIPT_GRACE_MAX: u32 = 3;
+/// Verified keys held at once.
+const KNOWN_KEYS_MAX: usize = 1024;
 
 /// Parity for a reported loss byte (Ch4 §4.2.2).
 pub fn parity_for_loss(loss_byte: u8) -> u16 {
@@ -259,9 +263,34 @@ impl Node {
 
     /// Record a peer's key from a verified validation block.
     pub(super) fn learn_key(&mut self, vb: &bs_wire::ValidationBlock) {
-        self.incentive
-            .known_keys
-            .insert(vb.node_id, (vb.public_key, vb.static_nonce));
+        self.remember_key(vb.node_id, vb.public_key, vb.static_nonce);
+    }
+
+    /// Record a verified key. A full table drops its oldest key whose NodeID holds
+    /// no session.
+    ///
+    /// SECURITY: An identity costs little, so a flood of identities fills the table.
+    ///           The keys of session peers verify receipts and must stay.
+    pub(super) fn remember_key(&mut self, id: NodeId, pk: PublicKeyBytes, nonce: u64) {
+        if self.incentive.known_keys.insert(id, (pk, nonce)).is_some() {
+            return;
+        }
+        self.incentive.key_order.push_back(id);
+        if self.incentive.known_keys.len() <= KNOWN_KEYS_MAX {
+            return;
+        }
+        let held: BTreeSet<NodeId> = self.sessions.values().filter_map(|s| s.node_id).collect();
+        for _ in 0..self.incentive.key_order.len() {
+            let Some(old) = self.incentive.key_order.pop_front() else {
+                break;
+            };
+            if held.contains(&old) {
+                self.incentive.key_order.push_back(old);
+            } else {
+                self.incentive.known_keys.remove(&old);
+                break;
+            }
+        }
     }
 
     pub(super) fn k_s_hash(&self) -> bs_wire::Hash {

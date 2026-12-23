@@ -272,7 +272,6 @@ fn register_frame(id: &Identity, from: SocketAddr, stream_id: StreamId, params: 
 
 /// A1: a DISCONNECT on plain UDP that carries the parent address as source.
 #[test]
-#[ignore = "open: a forged plain-UDP DISCONNECT from the parent address drops the parent in every tree"]
 fn plain_udp_disconnect_from_parent_address_is_ignored() {
     let mut h = Harness::new();
     let (p, v) = pub_and_viewer(&mut h);
@@ -291,7 +290,6 @@ fn plain_udp_disconnect_from_parent_address_is_ignored() {
 
 /// A1: a DRAIN_NOTICE on plain UDP that carries the parent address as source.
 #[test]
-#[ignore = "open: a forged plain-UDP DRAIN_NOTICE from the parent address starts a repair in the tree"]
 fn plain_udp_drain_notice_from_parent_address_is_ignored() {
     let mut h = Harness::new();
     let (p, v) = pub_and_viewer(&mut h);
@@ -311,7 +309,6 @@ fn plain_udp_drain_notice_from_parent_address_is_ignored() {
 
 /// A1: a DISCONNECT on plain UDP that carries a child address as source.
 #[test]
-#[ignore = "open: a forged plain-UDP DISCONNECT from a child address removes the child"]
 fn plain_udp_disconnect_from_child_address_is_ignored() {
     let mut h = Harness::new();
     let (p, v) = pub_and_viewer(&mut h);
@@ -342,7 +339,6 @@ fn plain_udp_disconnect_from_child_address_is_ignored() {
 
 /// A2: a stranger sends garbage source symbols for blocks the parent has yet to push.
 #[test]
-#[ignore = "open: garbage symbols from any address fail the block and the honest parent is evicted as a poisoner"]
 fn symbols_from_a_non_parent_do_not_blame_the_parent() {
     let mut h = Harness::new();
     let (p, v) = pub_and_viewer(&mut h);
@@ -375,7 +371,6 @@ fn symbols_from_a_non_parent_do_not_blame_the_parent() {
 
 /// A3: a stranger sends a false BLOCK_PROOF for blocks the parent has yet to push.
 #[test]
-#[ignore = "open: a BLOCK_PROOF from any address on a non-tree channel wins the slot and voids the pushed block"]
 fn block_proof_from_a_stranger_does_not_void_the_pushed_block() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);
@@ -394,6 +389,91 @@ fn block_proof_from_a_stranger_does_not_void_the_pushed_block() {
         block_rejections(&h, v) - rejected,
         0,
         "BlockRejected events"
+    );
+}
+
+/// A2: a peer with a session that is no parent sends garbage source symbols.
+#[test]
+fn symbols_from_a_session_peer_that_is_no_parent_are_dropped() {
+    let mut h = Harness::new();
+    let (p, v) = pub_and_viewer(&mut h);
+    h.open_session_from(v, stranger(), hostile_id(0));
+    let held = parents_at(&h, v, p);
+    let (rejected, lost) = (block_rejections(&h, v), parent_losses(&h, v));
+    let garbage = Bytes::from(vec![0xEE; SYMBOL_SIZE]);
+    for_each_upcoming_block(&mut h, v, |h, segment, block| {
+        for esi in 0..K_BLOCK as u16 {
+            let s = RaptorQSymbol {
+                segment,
+                block,
+                esi,
+                payload: garbage.clone(),
+            };
+            h.inject(v, stranger(), Channel::Datagram, Frame::RaptorQSymbol(s));
+        }
+    });
+    h.run_for(secs(3.0));
+    let seen = (
+        block_rejections(&h, v) - rejected,
+        parent_losses(&h, v) - lost,
+        held - parents_at(&h, v, p),
+    );
+    assert_eq!(
+        seen,
+        (0, 0, 0),
+        "(blocks rejected, parents lost, trees without the parent)"
+    );
+}
+
+/// A3: a peer with a session that was sent no PULL_REQUEST sends a false BLOCK_PROOF.
+#[test]
+fn block_proof_from_a_session_peer_that_was_not_asked_is_dropped() {
+    let mut h = Harness::new();
+    let (_p, v) = pub_and_viewer(&mut h);
+    h.open_session_from(v, stranger(), hostile_id(0));
+    let rejected = block_rejections(&h, v);
+    for_each_upcoming_block(&mut h, v, |h, segment, block| {
+        let bp = BlockProof {
+            segment,
+            block,
+            sender_hop_depth: 0,
+            siblings: vec![Hash([0xEE; 32]); 6],
+        };
+        h.inject(v, stranger(), Channel::Control, Frame::BlockProof(bp));
+    });
+    h.run_for(secs(3.0));
+    assert_eq!(
+        block_rejections(&h, v) - rejected,
+        0,
+        "BlockRejected events"
+    );
+}
+
+/// A1: a NEIGHBOR on a session names the NodeID of another node.
+#[test]
+fn neighbor_that_names_another_node_id_is_dropped() {
+    let mut h = Harness::new();
+    let (p, v) = pub_and_viewer(&mut h);
+    h.open_session_from(p, stranger(), hostile_id(0));
+    let f = Neighbor {
+        sender: h.node(v).node_id(),
+        priority: Priority::High,
+        tree_id: TreeId(1),
+        node_class: NodeClass::Relay,
+        assigned_trees: TreeSet::first_n(3),
+    };
+    let sent = |h: &Harness| {
+        h.sends(p)
+            .iter()
+            .filter(|(_, to, _, _, _)| *to == stranger())
+            .count()
+    };
+    let before = sent(&h);
+    h.inject(p, stranger(), Channel::Control, Frame::Neighbor(f));
+    assert_eq!(sent(&h) - before, 0, "answers to the false sender");
+    assert!(
+        !h.node(p).trees()[0].children.contains_key(&stranger()),
+        "the false sender is no child"
     );
 }
 
@@ -425,12 +505,26 @@ fn stream_ends_forwarded(h: &Harness, relay: SocketAddr, child: SocketAddr) -> u
 
 /// A4: a stranger replays a signed STREAM_END on plain UDP.
 #[test]
-#[ignore = "open: a replayed STREAM_END is accepted from any address on any channel"]
 fn stream_end_from_a_non_parent_is_ignored() {
     let mut h = Harness::new();
     let (p, r, l) = chain_topology(&mut h);
     let f = old_stream_end(&h, p);
     h.inject(r, stranger(), Channel::Udp, f);
+    assert_eq!(
+        stream_ends_forwarded(&h, r, l),
+        0,
+        "STREAM_END frames sent on"
+    );
+}
+
+/// A4: a peer with a session that is no parent replays a signed STREAM_END.
+#[test]
+fn stream_end_from_a_session_peer_that_is_no_parent_is_ignored() {
+    let mut h = Harness::new();
+    let (p, r, l) = chain_topology(&mut h);
+    h.open_session_from(r, stranger(), hostile_id(0));
+    let f = old_stream_end(&h, p);
+    h.inject(r, stranger(), Channel::Control, f);
     assert_eq!(
         stream_ends_forwarded(&h, r, l),
         0,
@@ -459,7 +553,6 @@ fn stream_end_of_an_old_run_is_ignored() {
 
 /// A4: a stranger sends the MANIFEST an earlier run signed for a chunk that is due next.
 #[test]
-#[ignore = "open: a MANIFEST of an earlier run from any address takes the slot and the live chunk never verifies"]
 fn old_run_manifest_does_not_take_a_chunk_slot() {
     let mut h = Harness::new();
     let (p, v) = pub_and_viewer(&mut h);
@@ -525,7 +618,6 @@ fn published_swarm_size(forged_ack: Option<StoreRecordAck>) -> u32 {
 
 /// A5: an address that is no guardian sends a STORE_RECORD_ACK with a false count.
 #[test]
-#[ignore = "open: a STORE_RECORD_ACK from any address sets the swarm size the publisher signs"]
 fn store_record_ack_from_a_stranger_does_not_move_the_swarm_size() {
     let honest = published_swarm_size(None);
     let forged = StoreRecordAck {
@@ -549,7 +641,6 @@ fn store_record_ack_from_a_stranger_does_not_move_the_swarm_size() {
 
 /// A6: an address the viewer did not probe answers in the name of the probed candidate.
 #[test]
-#[ignore = "open: a PROBE_RESPONSE that names a probed NodeID redirects the join to the address it came from"]
 fn probe_response_from_an_unasked_address_is_ignored() {
     let mut h = Harness::new();
     let p = addr(1);
@@ -596,7 +687,6 @@ fn probe_response_from_an_unasked_address_is_ignored() {
 
 /// A7: an address the viewer did not ask answers its GET_PEERS round first.
 #[test]
-#[ignore = "open: a GET_PEERS response from an address that was not asked closes the round with its records"]
 fn get_peers_response_from_an_unasked_address_is_ignored() {
     let params = Params::for_simulation();
     let s = addr(1);
@@ -742,7 +832,6 @@ fn get_peers_response_with_no_round_open_adds_no_record() {
 
 /// A8: a stranger sends a SHUFFLE with 255 unsigned records on plain UDP.
 #[test]
-#[ignore = "open: a plain-UDP SHUFFLE from a stranger replaces the Passive Set with unsigned records"]
 fn shuffle_from_a_stranger_does_not_fill_the_passive_set() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);
@@ -814,7 +903,6 @@ fn probes_toward_shuffled_record(source_ingress: bool) -> usize {
 
 /// A8: an unsigned SHUFFLE record that claims the source ingress role.
 #[test]
-#[ignore = "open: an unsigned record flagged source ingress becomes the source record"]
 fn unsigned_source_ingress_record_does_not_become_the_source_record() {
     assert_eq!(
         probes_toward_shuffled_record(false),
@@ -830,7 +918,6 @@ fn unsigned_source_ingress_record_does_not_become_the_source_record() {
 
 /// A8: a SHUFFLE with the largest TTL the field holds.
 #[test]
-#[ignore = "open: a SHUFFLE is forwarded with any TTL up to 255"]
 fn shuffle_ttl_is_clamped() {
     let mut h = Harness::new();
     let (p, _v) = pub_and_viewer(&mut h);
@@ -859,7 +946,6 @@ fn shuffle_ttl_is_clamped() {
 
 /// A8: a FORWARD_JOIN with the largest TTL the field holds.
 #[test]
-#[ignore = "open: a FORWARD_JOIN is forwarded with any TTL up to 255"]
 fn forward_join_ttl_is_clamped() {
     let mut h = Harness::new();
     let (p, _v) = pub_and_viewer(&mut h);
@@ -892,7 +978,6 @@ fn forward_join_ttl_is_clamped() {
 
 /// A15: two addresses the viewer never pinged send PONGs with false reflections.
 #[test]
-#[ignore = "open: a PONG to no PING rebinds the address and two of them decide the NAT class"]
 fn unsolicited_pong_does_not_rebind_or_change_the_nat_class() {
     let params = Params::for_simulation();
     let mut viewer = Node::new(NodeConfig {
@@ -944,7 +1029,6 @@ fn unsolicited_pong_does_not_rebind_or_change_the_nat_class() {
 
 /// B: JOINs from many source addresses that never open a session.
 #[test]
-#[ignore = "open: pending_joiners holds one entry per JOIN source address with no cap and no expiry"]
 fn pending_joiners_stay_bounded_under_a_join_flood() {
     let mut h = Harness::new();
     let (p, _v) = pub_and_viewer(&mut h);
@@ -964,7 +1048,6 @@ fn pending_joiners_stay_bounded_under_a_join_flood() {
 
 /// B: validation blocks from many identities.
 #[test]
-#[ignore = "open: known_keys holds one entry per identity ever verified with no cap and no expiry"]
 fn known_keys_stay_bounded_under_an_identity_flood() {
     let mut h = Harness::new();
     let (p, _v) = pub_and_viewer(&mut h);
@@ -999,7 +1082,6 @@ fn shuffle_flood(h: &mut Harness, to: SocketAddr) {
 
 /// B: unsigned records that name an address prefix each.
 #[test]
-#[ignore = "open: observed_prefixes grows by one per prefix named in an unsigned record"]
 fn observed_prefixes_stay_bounded_under_a_record_flood() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);
@@ -1013,7 +1095,6 @@ fn observed_prefixes_stay_bounded_under_a_record_flood() {
 
 /// B: unsigned records that name a NodeID each.
 #[test]
-#[ignore = "open: NAT referrers grows by one per NodeID named in an unsigned record"]
 fn nat_referrers_stay_bounded_under_a_record_flood() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);
@@ -1027,7 +1108,6 @@ fn nat_referrers_stay_bounded_under_a_record_flood() {
 
 /// B: BUFFER_STATE_BITFIELD frames from many source addresses.
 #[test]
-#[ignore = "open: pull bitfields grows by one per source address until the next cleanup"]
 fn pull_bitfields_stay_bounded_under_a_bitfield_flood() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);
@@ -1050,7 +1130,6 @@ fn pull_bitfields_stay_bounded_under_a_bitfield_flood() {
 
 /// B: symbols for many blocks that have no manifest.
 #[test]
-#[ignore = "open: swarm orphans grows by one per (segment, block) named, for 4 s each"]
 fn swarm_orphans_stay_bounded_under_a_symbol_flood() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);
@@ -1074,7 +1153,6 @@ fn swarm_orphans_stay_bounded_under_a_symbol_flood() {
 
 /// B: REGISTER_PEER frames from many identities, far past the sample size `N_0`.
 #[test]
-#[ignore = "open: a guardian stores every REGISTER_PEER and never checks the register sample"]
 fn guardian_registrations_stay_bounded_under_a_register_flood() {
     let mut params = Params::for_simulation();
     // WHY: Honest registrations stay near `N_0` because registrants sample themselves.
@@ -1114,7 +1192,6 @@ fn guardian_registrations_stay_bounded_under_a_register_flood() {
 
 /// C: a FORWARD_JOIN on plain UDP names a third party as the origin.
 #[test]
-#[ignore = "open: a plain-UDP FORWARD_JOIN makes the node open a session to the address in its payload"]
 fn forward_join_from_a_stranger_does_not_dial_the_named_address() {
     let mut h = Harness::new();
     let (_p, v) = pub_and_viewer(&mut h);

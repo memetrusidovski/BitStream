@@ -316,7 +316,7 @@ impl Node {
             });
             return;
         }
-        self.incentive.known_keys.insert(g.accuser, (apk, anonce));
+        self.remember_key(g.accuser, apk, anonce);
         // Standing: a current child's proved rank, or the attached proof.
         let mut standing = self
             .trees

@@ -18,6 +18,12 @@ use super::Node;
 use crate::io::{Channel, Event, PeerAddr};
 use crate::time::{Duration, Instant};
 
+/// Segments behind the live edge whose bitfields are kept.
+const BITFIELD_SEGMENTS_BEHIND: u32 = 12;
+/// Bitfields kept for one peer: one per chunk of the segments kept, plus the
+/// segments a manifest can be ahead of the live edge.
+const BITFIELDS_PER_PEER_MAX: usize = 64;
+
 /// Per-node pull state.
 #[derive(Debug, Default)]
 pub struct PullState {
@@ -56,6 +62,8 @@ pub struct PendingPull {
     pub attempts: u8,
     /// Providers already asked (each is asked once per block).
     pub tried: Vec<PeerAddr>,
+    /// Every peer sent a request for the block, over all rounds.
+    pub asked: BTreeSet<PeerAddr>,
 }
 
 /// A PULL_REQUEST waiting for service.
@@ -165,14 +173,40 @@ impl Node {
         self.pull.bitfields.values().map(|per| per.len()).sum()
     }
 
+    /// Whether this node sent `from` a PULL_REQUEST for the block.
+    pub(super) fn pull_asked(
+        &self,
+        from: PeerAddr,
+        segment: SegmentSeq,
+        block: bs_wire::BlockIndex,
+    ) -> bool {
+        self.pull
+            .pending
+            .get(&(segment.0, block.0))
+            .is_some_and(|p| p.asked.contains(&from))
+    }
+
     /// A neighbour's bitfield.
     pub(super) fn on_bitfield(&mut self, from: PeerAddr, bf: BufferStateBitfield) {
+        // SECURITY: One table per tree peer or Active Set member. Both sets are
+        //           bounded. Every other session peer is never asked for a block.
+        if !self.membership.active.contains_key(&from) && !self.tree_peer_addrs().contains(&from) {
+            return;
+        }
         let key = (bf.segment.0, bf.start.chunk());
         let per = self.pull.bitfields.entry(from).or_default();
         per.insert(key, bf);
         // Forget old segments.
-        let floor = self.swarm.live_edge.0.saturating_sub(12);
+        let floor = self
+            .swarm
+            .live_edge
+            .0
+            .saturating_sub(BITFIELD_SEGMENTS_BEHIND);
         per.retain(|(s, _), _| *s >= floor);
+        // SECURITY: A peer that names segments far ahead evicts its own entries only.
+        while per.len() > BITFIELDS_PER_PEER_MAX {
+            per.pop_first();
+        }
     }
 
     /// PULL window `W_pull` for the current parent RTTs (Ch4 §4.3.1).
@@ -265,6 +299,12 @@ impl Node {
                 })
                 .copied()
                 .collect();
+            let mut asked = self
+                .pull
+                .pending
+                .get(&key)
+                .map(|x| x.asked.clone())
+                .unwrap_or_default();
             if !holders.is_empty() && holders.iter().all(|p| tried.contains(p)) {
                 // Every holder has been asked once: start another round.
                 tried.clear();
@@ -315,12 +355,14 @@ impl Node {
                     };
                     self.send(provider, Channel::Control, Frame::PullRequest(req), None);
                     tried.push(provider);
+                    asked.insert(provider);
                     self.pull.pending.insert(
                         key,
                         PendingPull {
                             at: now,
                             attempts: attempts + 1,
                             tried,
+                            asked,
                         },
                     );
                     self.pull.pulls_sent += 1;
@@ -358,6 +400,7 @@ impl Node {
                         self.send(*p, Channel::Control, Frame::PullRequest(req.clone()), None);
                     }
                     self.pull.broadcast_at.insert(key, now);
+                    asked.extend(peers.iter().copied());
                     // A broadcast asks everyone once; a later directed retry may ask any of
                     // them again once their bitfields show the block.
                     self.pull.pending.insert(
@@ -366,6 +409,7 @@ impl Node {
                             at: now,
                             attempts: attempts + 1,
                             tried,
+                            asked,
                         },
                     );
                     self.pull.pulls_sent += 1;
@@ -594,6 +638,9 @@ impl Node {
                     selector: ManifestSelector::AllChunks,
                 };
                 self.send(parent, Channel::Control, Frame::ManifestRequest(req), None);
+                let sessions = &self.sessions;
+                self.manifest_asked.retain(|a| sessions.contains_key(a));
+                self.manifest_asked.insert(parent);
             }
         }
     }

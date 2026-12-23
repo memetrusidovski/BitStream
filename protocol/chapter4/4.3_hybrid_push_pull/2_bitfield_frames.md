@@ -19,4 +19,6 @@ BUFFER_STATE_BITFIELD Frame (Type 0x15):
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 
+A peer keeps bitfields only from its tree peers and Active Set members, at most 64 per peer. A peer over the limit loses its own oldest entries.
+
 To reduce overhead on streams with thousands of blocks, the bitfield is optionally compressed using a Bloom Filter, representing probabilistic block possession to active neighbors.

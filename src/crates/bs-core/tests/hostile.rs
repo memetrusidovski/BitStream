@@ -413,7 +413,6 @@ fn peers_with_a_session_cannot_break_a_node() {
 /// Each flood must leave no more than the one before it, and no orphan block
 /// outlives the settle time.
 #[test]
-#[ignore = "unbounded state: orphans, referrers, prefixes, keys and joiners from addresses with no session are never dropped"]
 fn state_left_by_a_flood_does_not_grow_with_its_length() {
     let params = Params::for_simulation();
     let sources = attackers(512, &params);
@@ -433,7 +432,6 @@ fn state_left_by_a_flood_does_not_grow_with_its_length() {
 /// SECURITY: A frame from an address with no session must not make the node open a
 ///           session with a third address. The node is then a reflector.
 #[test]
-#[ignore = "FORWARD_JOIN from an address with no session opens a session with the origin it names"]
 fn frames_without_a_session_open_no_session_elsewhere() {
     let params = Params::for_simulation();
     let sources = attackers(4, &params);

@@ -52,6 +52,8 @@ i.e. a deterministic $2^{-s}$ sample keyed on identity, so a peer cannot choose 
 
 Three exceptions always register regardless of the sample, because discovery *specifically* needs them: the **source** (`Flags.SOURCE`), any **ingress relay** it has bound (`Flags.SOURCE_INGRESS`), and **emergent-relay-capable** nodes (`Flags.RELAY_CAPABLE`), which use $\max(0, s - 3)$ — an $8\times$ denser sample, since they are rare and NAT-blocked peers must be able to find one.
 
+A guardian refuses a `REGISTER_PEER` whose NodeID is outside the sample of the Stream Record it holds, unless the frame sets one of the three exception flags. A guardian holds at most $4 N_0$ registrations. While full it refuses new NodeIDs and still refreshes the ones it holds; expiry frees the slots.
+
 A peer outside the sample is not invisible: it is discovered through HyParView gossip (`SHUFFLE`, `GOSSIP_EXCHANGE`, Ch3), which carries the same Peer Record and scales with $c_p$, not with $N$. The DHT sample is the *entry point*; the gossip layer is the *steady state*.
 
 ### Query Discipline
@@ -64,6 +66,8 @@ To fetch a list of active uploaders:
 1.  The client sends a `GET_PEERS` request targeting $K_s$ with a **`WantedTrees` bitmap** naming the trees it needs parents for (`0x00` for a HyParView membership sample), and its `StarvedTrees` bitmap if any tree has defeated it (Ch1 §1.1.5 §5.4).
 2.  The guardian returns a **uniformly random sample** of up to 20 active `RELAY`-class registrations whose `AssignedTrees` intersects `WantedTrees`, stratified across the wanted trees, as Peer Records carrying NodeID, class, tree bitmap, reachability flags and observed address (§2.3.3). Leaf-class registrations are returned only for membership queries. The sample is drawn afresh for every query.
 3.  The response also carries the publisher's current signed **Stream Record** (see [1. Publisher Genesis Key](1_publisher_genesis_key.md)), giving the joining client the live-edge segment ID, current swarm and relay counts, the sampling exponent and the slicing matrix in the same round-trip — no additional lookup is needed before live-edge synchronization (Ch4 §4.3) can begin.
+
+The client handles a `GET_PEERS` response only from an address it sent the request to, once per request, within 5 s of the request. A round that asked no address takes no response.
 
 Three properties of this design are load-bearing:
 
@@ -81,6 +85,8 @@ The publisher stores its Stream Record on the guardians of $K_s$ once per segmen
 | Adaptive JOINING threshold (Ch1 §1.3), PoW tier (Ch2 §2.2) | `ActiveCount` $\cdot 2^{s}$, published as `SwarmSize` |
 | Layer fold (Ch1 §1.1.5 §5.6) and base-layer source reserve (§5.4) | $\hat{s}_m = (k/\alpha) \cdot \text{StarvedCount}[m] / (\text{ActiveCount} \cdot 2^{s})$ — **`StarvedCount` is not scaled**: queries are not sampled, registrations are |
 | Coverage monitoring | `PerTreeRelayCount[m]` $\cdot 2^{s}$ — a persistently empty tree that grants have not covered is a signal to fold its layer (Ch1 §1.1.5 §5.6) |
+
+The publisher counts one `STORE_RECORD_ACK` per address that its latest `STORE_RECORD` went to. It drops every other `STORE_RECORD_ACK`.
 
 Only the three registration counts are scaled by $2^{s}$. An earlier draft scaled every count, which at $N = 10^6$ read starvation $128\times$ too high.
 

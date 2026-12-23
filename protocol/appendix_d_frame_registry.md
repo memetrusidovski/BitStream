@@ -24,6 +24,8 @@ Protocol `Version` lives **only** here — payload structures do not repeat it. 
 | **QUIC bidirectional stream** (control) | Post-handshake control traffic, protected by QUIC encryption + the per-session HMAC of Ch3 §3.2.2. No validation block repeated. | NEIGHBOR, SHUFFLE, DISCONNECT, DRAIN_NOTICE, ACCEPTED, FORWARD_JOIN, GOSSIP_EXCHANGE, ROSTER, RANK_PROOF, MANIFEST, MANIFEST_UPDATE, MANIFEST_REQUEST, BLOCK_PROOF, BLOCK_TRANSMISSION, BUFFER_STATE_BITFIELD, PULL_REQUEST, PROOF_OF_UPLOAD, CHOKE_STATE, REPUTATION_AUDIT_GOSSIP, RELAY_PROPOSAL, RELAY_BIND, STREAM_END, PUNCH_REQUEST (forwarded form) |
 | **QUIC datagram** (RFC 9221, unreliable) | High-rate media symbols where retransmission is replaced by FEC. | RAPTORQ_SYMBOL (optionally BUFFER_STATE_BITFIELD) |
 
+**Frames valid without a session.** A receiver handles a frame from plain UDP only if its type is in the plain UDP row. It drops every other type from plain UDP before any state change. A receiver handles a frame from a QUIC stream or datagram only while its session with the sender is open.
+
 Connection migration is **not a frame**: WiFi↔cellular handover uses QUIC-native path validation with 64-bit Connection IDs (Ch6 §6.2).
 
 ## D.3 Registry
@@ -76,6 +78,8 @@ All layouts below follow the D.1 header. `NodeID` fields are 32 bytes; pre-sessi
 PING:  [Header][Validation Block 152B][StreamID 32B (zero if generic)]
 PONG:  [Header][Validation Block 152B][Reflected AddrFamily 1B][Reflected IP 4/16B][Reflected Port 2B]
 ```
+A receiver handles a PONG only as the answer to a PING it sent to that source address in the last 5 s. A PONG from a bootstrap seed that has not answered yet has no time limit. The receiver drops any other PONG before verification.
+
 PONG's reflected address gives the sender its external mapping without a separate STUN round-trip. The verifier checks the dynamic PoW (Ch2 §2.2) against the **observed UDP source address** of the packet — never against a self-declared field.
 
 ### D.4.2 JOIN (0x03) — plain UDP → QUIC upgrade
@@ -90,8 +94,12 @@ The Ch3 §3.2.1 layout's two reserved bytes after `Priority` and `TreeID` carry 
 ```
 `TreeID = 0` means "membership only" (classic HyParView semantics); `TreeID = m > 0` requests a parent slot in tree $T_m$ (`RELAY_JOIN_REQUEST` when Priority=HIGH). `NodeClass` and `AssignedTrees` have the Peer Record semantics of Ch2 §2.3.3 and are what the Rank Admission Rule (Ch1 §1.2.2) reads to apply the leaf share and the displacement exclusion; without them a parent that did not see the requester's `JOIN` decided a class-dependent rule on a class the request did not carry. The parent records the requester's `Reachability` and address as *observed* on the session, never from the frame.
 
+`Sender NodeID` must equal the NodeID that the session handshake proved. The receiver drops a NEIGHBOR that names any other NodeID.
+
 ### D.4.3b DISCONNECT (0x07) — amendment
 The Ch3 §3.2.1 layout's row after the NodeID is `[Reason 1B][TreeID 1B][Reserved 2B]`. `TreeID = 0` ends the whole connection (classic HyParView semantics, and the only form the earlier layout could express); `TreeID = m > 0` ends **only the tree-$m$ relationship** — or, with a refusal reason, declines a `NEIGHBOR(TreeID = m)` that never became one — and leaves any membership or other-tree relationship on the same connection intact.
+
+A `DISCONNECT` or a `DRAIN_NOTICE` changes only the tree relations between the receiver and the session peer that sent it.
 
 **Every `NEIGHBOR` is answered.** A `NEIGHBOR` is answered within $\tau_{\text{sched}}$ with exactly one of `ACCEPTED` or `DISCONNECT` carrying the request's `TreeID` and one of three refusal reasons:
 
@@ -115,6 +123,8 @@ Only a **timeout** (no answer within $\tau_{\text{sched}}$ plus one RTT) or `EVI
 ```
 The origin is carried as a full Peer Record (Ch2 §2.3.3) — NodeID, class, tree bitmap, reachability and observed address — so the node that finally adds the joiner to its Active or Passive Set can file it in the right per-tree pool (Ch3 §3.1.1) without a probe.
 
+A receiver reads `TTL` as $\min(\text{TTL}, TTL_{\text{active}})$.
+
 ### D.4.6 FIND_NODE (0x0C) / FIND_VALUE (0x0D) — plain UDP
 ```text
 [Header][Validation Block 152B][Target Key 32B]
@@ -137,6 +147,8 @@ PROBE_RESPONSE: [Header][Sender NodeID 32B][K_avail 2B][Reliability 2B (fixed-po
                 [LiveEdgeSegmentSeq 4B]
 ```
 This is the response `send_udp_probe()` consumes in the tree-join algorithm (Ch1 §1.2 §2.2). **Every per-tree field refers to the tree named by the PROBE.** `K_avail` is the responder's free slots in that tree, computed against that tree's declared bitrate (Ch1 §1.2 §1.3). `LiveEdgeSegmentSeq` is the highest segment the responder has **verified in that tree** — $0$ if none; segment numbering starts at $1$ (§D.4.8) — and is *not* the node-level live edge of Ch4 §4.3.1. `Flags` bits 0–4 have the Peer Record semantics of Ch2 §2.3.3; bits 5–6 are **`TreeState`** for the probed tree: `00` `SERVING` (has a parent and $\ge 1$ verified segment there), `01` `WARMING` (has a parent, no verified segment yet), `10` `UNPARENTED` (assigned to the tree but currently without a parent in it, Ch1 §1.1.5 §5.3 item 4), `11` reserved. `AssignedTrees` sets every assigned tree's bit, including any coverage-granted tree (Ch1 §1.2 §1.3). The joiner's use of `TreeState` is the table in Ch1 §1.2.2: only `WARMING` exempts a round from the shed rule. An earlier layout keyed warming on a node-level `LiveEdgeSegmentSeq = 0`, which misclassified every relay that was warming in one tree while serving another.
+
+A receiver handles a PROBE_RESPONSE only from an address it sent a PROBE to. The response counts for a candidate only if its source is the address in the record of that candidate. A response never changes that address.
 
 ### D.4.8 MANIFEST (0x11) / MANIFEST_UPDATE (0x17)
 ```text

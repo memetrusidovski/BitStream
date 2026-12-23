@@ -104,8 +104,37 @@ struct Session {
 const RTT_SAMPLE_MAX: Duration = Duration::from_secs(2);
 /// Round-trip samples the deadline estimate looks at.
 const RTT_WINDOW: usize = 16;
+/// Distinct prefixes counted toward `P_obs` of the prefix cap (Ch2 §2.2.2).
+const OBSERVED_PREFIXES_MAX: usize = crate::dht::PREFIX_DIVERSITY_MAX;
+/// How long after the last PING to a peer a PONG from that peer is an answer.
+const PONG_WINDOW: Duration = Duration::from_secs(5);
+/// Unanswered PINGs counted for one peer.
+const PINGS_OPEN_MAX: u8 = 16;
+/// How long after a seat request the peer asked can still fill manifest slots.
+const SEAT_ASKED_TTL: Duration = Duration::from_secs(30);
+/// Seat requests remembered at once.
+const SEAT_ASKED_MAX: usize = 64;
 /// Unanswered PING or PROBE send times kept at once.
 const PING_SENT_MAX: usize = 512;
+
+/// Whether a frame type is valid on plain UDP, with no session (App D §D.2).
+fn pre_session(frame: &Frame) -> bool {
+    matches!(
+        frame,
+        Frame::Ping(_)
+            | Frame::Pong(_)
+            | Frame::Probe(_)
+            | Frame::ProbeResponse(_)
+            | Frame::Join(_)
+            | Frame::PunchRequest(_)
+            | Frame::RegisterPeer(_)
+            | Frame::GetPeers(_)
+            | Frame::FindNode(_)
+            | Frame::FindValue(_)
+            | Frame::StoreRecord(_)
+            | Frame::StoreRecordAck(_)
+    )
+}
 
 /// A peer.
 pub struct Node {
@@ -132,8 +161,8 @@ pub struct Node {
     passive: BTreeMap<NodeId, PeerRecord>,
     /// Peers that delivered blocks failing verification; never chosen again this run.
     bad_peers: HashSet<NodeId>,
-    /// Distinct /24 or /48 prefixes seen on verified frames and records: `P_obs` of the
-    /// diversity-relative prefix cap (Ch2 §2.2.2).
+    /// `P_obs` of the diversity-relative prefix cap (Ch2 §2.2.2): the distinct /24 or
+    /// /48 prefixes of session peers and of the sources of verified plain frames.
     observed_prefixes: BTreeSet<[u8; 8]>,
     source_record: Option<PeerRecord>,
     discovery_inflight: bool,
@@ -149,6 +178,10 @@ pub struct Node {
     started_at: Option<Instant>,
     first_ok_chunk: bool,
     manifests_forwarded: HashSet<(u32, u8, PeerAddr)>,
+    /// Session peers this node sent a MANIFEST_REQUEST to.
+    manifest_asked: BTreeSet<PeerAddr>,
+    /// When this node last asked a peer for a seat in a tree.
+    seat_asked: BTreeMap<PeerAddr, Instant>,
     /// STREAM_END received: terminate once the playout buffer is drained.
     ending: bool,
     /// The verified STREAM_DESCRIPTOR in force (publisher: its own signed copy).
@@ -165,6 +198,8 @@ pub struct Node {
     rtt_window: VecDeque<Duration>,
     /// When the last unanswered PING to a peer went out.
     ping_sent: BTreeMap<PeerAddr, Instant>,
+    /// PINGs sent to a peer that no PONG answered yet, and when the last one went out.
+    pings_open: BTreeMap<PeerAddr, (u8, Instant)>,
     /// When the last unanswered PROBE to a peer went out.
     probe_sent: BTreeMap<PeerAddr, Instant>,
     /// Whether a probe answer named a live edge.
@@ -268,6 +303,8 @@ impl Node {
             started_at: None,
             first_ok_chunk: false,
             manifests_forwarded: HashSet::new(),
+            manifest_asked: BTreeSet::new(),
+            seat_asked: BTreeMap::new(),
             ending: false,
             descriptor: None,
             descriptor_sent: HashSet::new(),
@@ -276,6 +313,7 @@ impl Node {
             starved_query_at: Vec::new(),
             rtt_window: VecDeque::new(),
             ping_sent: BTreeMap::new(),
+            pings_open: BTreeMap::new(),
             probe_sent: BTreeMap::new(),
             heard_live: false,
             live_known_at: None,
@@ -790,8 +828,14 @@ impl Node {
     // ------------------------------------------------------------------ join (Ch1 §1.2.2 §2.2)
 
     /// Record a prefix this node observed.
+    ///
+    /// SECURITY: Call for the address of a session peer or the source of a validated
+    ///           plain frame only. A prefix that an unsigned record names is a claim.
     pub(crate) fn note_prefix(&mut self, ip: std::net::IpAddr) {
-        self.observed_prefixes.insert(crate::dht::prefix_key(ip));
+        // RULE: The prefix cap reads no count above `OBSERVED_PREFIXES_MAX`.
+        if self.observed_prefixes.len() < OBSERVED_PREFIXES_MAX {
+            self.observed_prefixes.insert(crate::dht::prefix_key(ip));
+        }
     }
 
     /// The slots of a set of size `k` that one prefix can hold here (Ch2 §2.2.2).
@@ -979,19 +1023,23 @@ impl Node {
         // names no tree, so a responder probed for two trees at once is ambiguous —
         // we probe one tree at a time per candidate (candidates_for excludes current
         // parents), and fall back to the first match.
+        // SECURITY: The frame is unsigned. Only the address that was probed can answer
+        //           for a candidate, and no answer moves the address of a candidate.
         let mut matched: Option<TreeId> = None;
         for t in &self.trees {
             if let JoinState::Probing { candidates, .. } = &t.join {
-                if candidates
-                    .iter()
-                    .any(|c| c.record.node_id == pr.sender && c.response.is_none())
-                {
+                if candidates.iter().any(|c| {
+                    c.record.node_id == pr.sender && c.record.addr.0 == from && c.response.is_none()
+                }) {
                     matched = Some(t.id);
                     break;
                 }
             }
         }
         let sent = self.probe_sent.remove(&from);
+        if matched.is_none() && sent.is_none() {
+            return;
+        }
         if pr.live_edge.is_some() {
             self.heard_live = true;
         }
@@ -1011,10 +1059,9 @@ impl Node {
         let mut all_answered = false;
         let mut sample = None;
         if let JoinState::Probing { candidates, .. } = &mut self.trees[tree.index()].join {
-            if let Some(c) = candidates
-                .iter_mut()
-                .find(|c| c.record.node_id == pr.sender && c.response.is_none())
-            {
+            if let Some(c) = candidates.iter_mut().find(|c| {
+                c.record.node_id == pr.sender && c.record.addr.0 == from && c.response.is_none()
+            }) {
                 let rtt = now.duration_since(c.probed_at);
                 let rtt_ms = rtt.as_millis_f64();
                 sample = Some(rtt);
@@ -1027,7 +1074,6 @@ impl Node {
                     rtt_ms,
                     score,
                 });
-                c.record.addr = WireAddr(from);
                 // Refresh the pool with what the responder says about itself.
                 self.passive.entry(pr.sender).and_modify(|r| {
                     r.assigned_trees = pr.assigned_trees;
@@ -1216,6 +1262,12 @@ impl Node {
             assigned_trees: self.peer_record().assigned_trees,
         };
         self.send(addr, Channel::Control, Frame::Neighbor(f), None);
+        let now = self.now;
+        self.seat_asked
+            .retain(|_, t| now.duration_since(*t) < SEAT_ASKED_TTL);
+        if self.seat_asked.len() < SEAT_ASKED_MAX {
+            self.seat_asked.insert(addr, now);
+        }
     }
 
     /// `saturated` counts candidates that *refused* (saturated / depth) or advertised
@@ -1564,10 +1616,10 @@ impl Node {
     fn on_neighbor(&mut self, from: PeerAddr, n: Neighbor) {
         // Admission needs a live session: a NEIGHBOR that raced our own close (an
         // Active Set eviction) would otherwise be admitted into a dead connection.
-        match self.sessions.get_mut(&from) {
-            Some(s) if s.open => {
-                s.node_id.get_or_insert(n.sender);
-            }
+        // SECURITY: The session proved one NodeID. A NEIGHBOR that names another
+        //           NodeID claims the rank, the bans and the tree role of that node.
+        match self.sessions.get(&from) {
+            Some(s) if s.open && s.node_id == Some(n.sender) => {}
             _ => return,
         }
         if n.tree_id == TreeId::NONE {
@@ -2284,26 +2336,56 @@ impl Node {
 
     // ------------------------------------------------------------------ frames
 
-    fn on_frame(&mut self, from: PeerAddr, channel: Channel, frame: Frame) {
-        if let Some(s) = self.sessions.get_mut(&from) {
-            s.last_rx = self.now;
-        }
-        // Any packet from a parent counts as liveness (Ch3 §3.3.2).
+    /// Refresh the parent links at `from` after a sign of life from that address.
+    ///
+    /// `id` limits the refresh to links of that NodeID. A session frame passes
+    /// `None`: the session already proved the peer.
+    fn note_alive(&mut self, from: PeerAddr, id: Option<NodeId>) {
+        let now = self.now;
         for t in &mut self.trees {
             if let Some(p) = t.parent.as_mut() {
-                if p.addr == from {
-                    p.last_rx = self.now;
+                if p.addr == from && id.is_none_or(|i| i == p.node_id) {
+                    p.last_rx = now;
                     p.pinged = false;
                 }
             }
             if let Some(p) = t.old_parent.as_mut() {
-                if p.addr == from {
-                    p.last_rx = self.now;
+                if p.addr == from && id.is_none_or(|i| i == p.node_id) {
+                    p.last_rx = now;
                 }
             }
             if let Some(c) = t.children.get_mut(&from) {
-                c.last_rx = self.now;
+                if id.is_none_or(|i| i == c.node_id) {
+                    c.last_rx = now;
+                }
             }
+        }
+    }
+
+    /// Whether `from` is the parent or the old parent in any tree.
+    fn is_any_parent(&self, from: PeerAddr) -> bool {
+        self.trees.iter().any(|t| {
+            t.parent.as_ref().is_some_and(|p| p.addr == from)
+                || t.old_parent.as_ref().is_some_and(|p| p.addr == from)
+        })
+    }
+
+    fn on_frame(&mut self, from: PeerAddr, channel: Channel, frame: Frame) {
+        if channel == Channel::Udp {
+            // SECURITY: Plain UDP proves no source address. Only the frame types that
+            //           carry their own proof or answer a request pass (App D §D.2).
+            if !pre_session(&frame) {
+                return;
+            }
+        } else {
+            // SECURITY: A session channel means nothing without the session. The
+            //           driver can deliver a frame after this node closed the session.
+            match self.sessions.get_mut(&from) {
+                Some(s) if s.open => s.last_rx = self.now,
+                _ => return,
+            }
+            // Any session packet from a parent counts as liveness (Ch3 §3.3.2).
+            self.note_alive(from, None);
         }
         match frame {
             Frame::Ping(p) => self.on_ping(from, p),
@@ -2419,6 +2501,8 @@ impl Node {
             });
             return;
         }
+        // RULE: A signed PING is the heartbeat of the parent that signed it (Ch3 §3.3.2).
+        self.note_alive(from, Some(p.validation.node_id));
         // WHY: A peer behind a NAT binds its first PING to the address it knows, not
         //      the one we observe. The PONG reflects the observed address so the peer
         //      can rebind (Ch2 §2.1.3). Its key is learned only from a bound block.
@@ -2451,9 +2535,43 @@ impl Node {
     }
 
     fn on_pong(&mut self, from: PeerAddr, p: Pong) {
+        // SECURITY: A PONG counts only as the answer to a PING this node sent to that
+        //           address. A PONG to no PING can reflect any address.
+        let now = self.now;
+        let solicited = self
+            .pings_open
+            .get(&from)
+            .is_some_and(|(_, t)| now.duration_since(*t) < PONG_WINDOW)
+            || self.dht_ping_pending(from)
+            || self
+                .sessions
+                .get(&from)
+                .is_some_and(|s| s.ping_sent_at.is_some());
+        if !solicited {
+            return;
+        }
         // A verified PONG binds the responder's key to its NodeID (receipt verification).
         let body = p.reflected.to_vec();
         let verified = self.verify_vb(&p.validation, FrameType::PONG, &body, from, NodeClass::Leaf);
+        // WHY: Liveness needs the signature, not the address binding. A parent that
+        //      this node observes at an address the parent did not solve for is alive.
+        let d = Difficulty {
+            c1: self.params.c1,
+            c2_min: self.params.c2_min,
+        };
+        if verified
+            || Identity::verify_validation_block_unbound(&p.validation, FrameType::PONG, &body, d)
+                .is_ok()
+        {
+            self.note_alive(from, Some(p.validation.node_id));
+            // RULE: One signed PONG answers one PING.
+            if let Some((open, _)) = self.pings_open.get_mut(&from) {
+                *open -= 1;
+                if *open == 0 {
+                    self.pings_open.remove(&from);
+                }
+            }
+        }
         if verified {
             if let Some(t0) = self.ping_sent.remove(&from) {
                 let rtt = self.now.duration_since(t0);
@@ -2587,7 +2705,12 @@ impl Node {
         }
     }
 
-    fn on_stream_end(&mut self, _from: PeerAddr, e: StreamEnd) {
+    fn on_stream_end(&mut self, from: PeerAddr, e: StreamEnd) {
+        // SECURITY: STREAM_END travels down the trees only. Any other peer can hold a
+        //           copy from an earlier run of the stream.
+        if !self.is_any_parent(from) {
+            return;
+        }
         let Some(pk) = self.publisher_key else { return };
         if bs_crypto::Verifier::verify(&pk, &e.signable_bytes(), &e.signature).is_err() {
             return;
@@ -2612,6 +2735,19 @@ impl Node {
     }
 
     fn on_manifest(&mut self, from: PeerAddr, m: Manifest) {
+        // SECURITY: A manifest takes the slot of its chunk. Three peers can fill a slot:
+        //           a parent, a peer sent a MANIFEST_REQUEST, a peer asked for a seat.
+        // WHY: A peer can grant a seat after this node took another parent. The peer
+        //      pushes until its receipt deadline, and its manifests open the chunks
+        //      to the PULL zone.
+        let now = self.now;
+        let seat_asked = self
+            .seat_asked
+            .get(&from)
+            .is_some_and(|t| now.duration_since(*t) < SEAT_ASKED_TTL);
+        if !self.is_any_parent(from) && !self.manifest_asked.contains(&from) && !seat_asked {
+            return;
+        }
         self.maybe_switch_for(&m.body);
         if let Some(x) = self.matrix.as_mut() {
             if x.version == 0 {
@@ -2687,6 +2823,11 @@ impl Node {
         let Channel::Tree(tree) = channel else {
             // Pull path (Ch4 §4.1.2): a repair responder precedes its symbols with the
             // proof on the control stream. No depth or liveness semantics attach.
+            // SECURITY: The first proof of a block wins the slot. Only a peer this
+            //           node sent a PULL_REQUEST for the block can supply one here.
+            if !self.pull_asked(from, bp.segment, bp.block) {
+                return;
+            }
             let sender = self
                 .sessions
                 .get(&from)
@@ -2785,6 +2926,17 @@ impl Node {
     }
 
     fn on_symbol(&mut self, from: PeerAddr, s: RaptorQSymbol) {
+        // SECURITY: Symbols count from a parent, or from a peer this node sent a
+        //           PULL_REQUEST for the block. A false symbol from any other peer
+        //           fails a block that the parent pushed.
+        if !self.is_any_parent(from) && !self.pull_asked(from, s.segment, s.block) {
+            return;
+        }
+        let sender = self
+            .sessions
+            .get(&from)
+            .and_then(|x| x.node_id)
+            .unwrap_or(NodeId::ZERO);
         self.downlink_symbol(from, &s);
         if self.swarm.is_verified(s.segment, s.block) {
             if self.swarm.take_late_source(s.segment, s.block, s.esi) {
@@ -2794,7 +2946,7 @@ impl Node {
         }
         let ready = self
             .swarm
-            .add_symbol(s.segment, s.block, s.esi, s.payload, self.now);
+            .add_symbol(s.segment, s.block, s.esi, s.payload, sender, self.now);
         if ready {
             self.try_verify(s.segment, s.block, Some(from));
         }
@@ -3292,6 +3444,9 @@ impl Node {
         if now >= self.next_liveness {
             self.next_liveness = now + self.params.tau_ping.div_by(4);
             self.liveness();
+            // WHY: Playout stops when no manifest arrives. Orphan blocks must expire
+            //      then too.
+            self.swarm.gc_orphans(now);
         }
         // HyParView membership (Ch3 §3.1–3.2).
         self.membership_timers();
@@ -3430,6 +3585,16 @@ impl Node {
         }
         if self.ping_sent.len() < PING_SENT_MAX {
             self.ping_sent.entry(addr).or_insert(now);
+        }
+        // WHY: A heartbeat goes out every τ_ping. On a path longer than τ_ping several
+        //      PINGs to one peer are in flight, and each PONG is an answer.
+        if self.pings_open.len() >= PING_SENT_MAX {
+            self.pings_open
+                .retain(|_, (_, t)| now.duration_since(*t) < PONG_WINDOW);
+        }
+        if self.pings_open.len() < PING_SENT_MAX || self.pings_open.contains_key(&addr) {
+            let e = self.pings_open.entry(addr).or_insert((0, now));
+            *e = (e.0.saturating_add(1).min(PINGS_OPEN_MAX), now);
         }
         if let Some(s) = self.sessions.get_mut(&addr) {
             s.ping_sent_at = Some(self.now);

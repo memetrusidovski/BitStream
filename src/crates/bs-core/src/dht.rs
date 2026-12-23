@@ -66,10 +66,13 @@ pub(crate) fn prefix_key(ip: std::net::IpAddr) -> [u8; 8] {
     k
 }
 
+/// The most observed prefixes the prefix cap divides by (Ch2 §2.2.2).
+pub(crate) const PREFIX_DIVERSITY_MAX: usize = 20;
+
 /// `max(1, ⌈k / min(P_obs, 20)⌉)`: how many of a slot set of size `k` one prefix may
 /// hold when the node has observed `p_obs` distinct prefixes (Ch2 §2.2.2).
 pub(crate) fn prefix_cap(k: usize, p_obs: usize) -> usize {
-    let d = p_obs.clamp(1, 20);
+    let d = p_obs.clamp(1, PREFIX_DIVERSITY_MAX);
     k.div_ceil(d).max(1)
 }
 

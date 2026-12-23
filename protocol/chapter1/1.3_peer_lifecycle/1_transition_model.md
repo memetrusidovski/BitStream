@@ -105,7 +105,7 @@ $\theta_{\text{join}}$ decides only *when a peer may stop waiting* — it is not
 
 ## Broadcaster Failure: STREAM_END Frame
 
-When the broadcaster intends to end a stream, it gossips a signed `STREAM_END` frame to its immediate children before closing its socket. Children verify the signature against the pinned $PK_{\text{Source}}$ and forward it to their subtrees using the same HyParView epidemic gossip mechanism (Chapter 3). Any peer receiving a valid `STREAM_END` immediately transitions to `TERMINATED`.
+When the broadcaster intends to end a stream, it gossips a signed `STREAM_END` frame to its immediate children before closing its socket. Children verify the signature against the pinned $PK_{\text{Source}}$ and forward it to their subtrees using the same HyParView epidemic gossip mechanism (Chapter 3). Any peer receiving a valid `STREAM_END` immediately transitions to `TERMINATED`. A peer handles a `STREAM_END` only from a current or draining parent in one of its trees.
 
 ```text
 STREAM_END Frame (Type 0x04):

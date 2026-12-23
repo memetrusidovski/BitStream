@@ -26,6 +26,13 @@ use crate::time::{Duration, Instant};
 /// WHY: A contact behind a saturated uplink answers after the RPC timeout. A joiner
 ///      that discards those answers keeps re-asking the one contact it knows.
 const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(5);
+/// Registrations a guardian holds, as a multiple of the sample target `N_0`.
+///
+/// WHY: The sample exponent follows the swarm size with a delay of one Stream
+///      Record, so an honest sample can pass `N_0` for a time.
+const REGISTRATIONS_PER_N0: usize = 4;
+/// The sample of RELAY_CAPABLE registrants is this many powers of two denser.
+const RELAY_CAPABLE_DENSER_LOG2: u8 = 3;
 /// First delay before the self-lookup is retried while the table is empty.
 const BOOTSTRAP_RETRY_MIN: Duration = Duration::from_secs(2);
 /// Longest delay between self-lookup retries while the table is empty.
@@ -191,6 +198,8 @@ pub struct DhtState {
     registered_addrs: Vec<PeerAddr>,
     /// STORE_RECORD_ACKs collected since the last record (publisher).
     acks: Vec<StoreRecordAck>,
+    /// Addresses the last STORE_RECORD went to that did not answer yet.
+    store_asked: BTreeSet<PeerAddr>,
     /// Counters.
     pub rpc_sent: u64,
     /// Counters.
@@ -227,6 +236,7 @@ impl DhtState {
             registered_with: BTreeSet::new(),
             registered_addrs: Vec::new(),
             acks: Vec::new(),
+            store_asked: BTreeSet::new(),
             rpc_sent: 0,
             rpc_served: 0,
             lookups_done: 0,
@@ -334,6 +344,15 @@ impl Node {
                 }
             })
             .collect()
+    }
+
+    /// Whether a PING to `addr` waits for its PONG: a ping-before-insert, or the
+    /// PING to a seed that did not answer yet.
+    pub(super) fn dht_ping_pending(&self, addr: PeerAddr) -> bool {
+        self.dht.pending_pings.contains_key(&addr)
+            || (self.dht.self_lookup_started
+                && !self.dht.seeds_answered
+                && self.dht.bootstrap.contains(&addr))
     }
 
     fn dht_ping(&mut self, addr: PeerAddr, rec: Option<PeerRecord>) {
@@ -713,7 +732,12 @@ impl Node {
     }
 
     fn dht_on_get_peers_response(&mut self, from: PeerAddr, r: GetPeersResponse) {
-        let asked_at = self.dht.peers_asked.remove(&from);
+        // SECURITY: The response is unsigned. Only an address asked in the open round
+        //           or inside the late window answers, once. A round that asked no
+        //           address takes no answer.
+        let Some(asked_at) = self.dht.peers_asked.remove(&from) else {
+            return;
+        };
         self.note_referrer(&r.records, from);
         if let Some(d) = self.dht.discovery.as_mut() {
             if d.deadline.is_some() {
@@ -725,10 +749,7 @@ impl Node {
             }
         }
         // A late answer to a run that already gave up is still the swarm's answer.
-        let late = asked_at
-            .map(|t| self.now.duration_since(t) <= LATE_ANSWER_WINDOW)
-            .unwrap_or(false);
-        if !late {
+        if self.now.duration_since(asked_at) > LATE_ANSWER_WINDOW {
             return;
         }
         for rec in &r.records {
@@ -941,6 +962,7 @@ impl Node {
             .map(|x| x.addr.0)
             .collect();
         let body = bs_wire::Encode::to_vec(&rec);
+        self.dht.store_asked = targets.iter().copied().collect();
         for to in targets {
             let vb = self.validation_block(to, FrameType::STORE_RECORD, &body);
             self.dht.rpc_sent += 1;
@@ -974,7 +996,13 @@ impl Node {
             Frame::GetPeers(GetPeersFrame::Request(g)) => self.dht_serve_get_peers(from, g),
             Frame::GetPeers(GetPeersFrame::Response(r)) => self.dht_on_get_peers_response(from, r),
             Frame::StoreRecord(s) => self.dht_serve_store(from, s),
-            Frame::StoreRecordAck(a) if self.publisher.is_some() => self.dht.acks.push(a),
+            // SECURITY: The ack is unsigned and its counts size the forest. One ack
+            //           counts per address the current record went to.
+            Frame::StoreRecordAck(a)
+                if self.publisher.is_some() && self.dht.store_asked.remove(&from) =>
+            {
+                self.dht.acks.push(a)
+            }
             _ => {}
         }
     }
@@ -1088,6 +1116,31 @@ impl Node {
             flags: r.flags,
             addr: WireAddr(std::net::SocketAddr::new(from.ip(), r.port)),
         };
+        // RULE: A registrant outside the sample of the Stream Record this guardian
+        //       holds is refused (Ch2 §2.3.2). The flags name the three exceptions.
+        let s = self.register_sample_log2();
+        let sampled = in_register_sample(&record.node_id, s)
+            || r.flags.source
+            || r.flags.source_ingress
+            || (r.flags.relay_capable
+                && in_register_sample(
+                    &record.node_id,
+                    s.saturating_sub(RELAY_CAPABLE_DENSER_LOG2),
+                ));
+        if !sampled {
+            return;
+        }
+        // SECURITY: The store holds `REGISTRATIONS_PER_N0 · N_0` registrations. A full
+        //           store refuses new NodeIDs until entries expire, so a flood of
+        //           identities evicts no registrant.
+        let now = self.now;
+        let cap = REGISTRATIONS_PER_N0 * self.params.n0_register.max(1) as usize;
+        if self.dht.store.regs.len() >= cap {
+            self.dht.store.expire(now, self.params.tau_ttl);
+        }
+        if self.dht.store.regs.len() >= cap && !self.dht.store.regs.contains_key(&record.node_id) {
+            return;
+        }
         self.dht.store.register(record, self.now);
         self.dht.store.registrations += 1;
         self.dht.rpc_served += 1;

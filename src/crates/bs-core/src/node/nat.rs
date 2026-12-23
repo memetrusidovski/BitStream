@@ -47,6 +47,8 @@ struct BridgeRequest {
 const PUNCH_INTERVAL: Duration = Duration::from_secs(1);
 /// Requesters answered inside one `PUNCH_INTERVAL`.
 const PUNCH_ANSWERED_MAX: usize = 64;
+/// Referrers held before the table is pruned. One frame of records can pass it.
+const REFERRERS_MAX: usize = 512;
 /// PONG reflections kept to classify the NAT.
 const REFLECTIONS_MAX: usize = 32;
 /// Responders whose view of the own address is kept.
@@ -530,6 +532,16 @@ impl Node {
 
     /// Remember who named these records.
     pub(super) fn note_referrer(&mut self, records: &[PeerRecord], from: PeerAddr) {
+        // SECURITY: Records are unsigned. A full table keeps the referrers of the
+        //           records this node holds and drops the others. A flood of
+        //           records then evicts no referrer that a punch can need.
+        if self.nat.referrers.len() >= REFERRERS_MAX {
+            let passive = &self.passive;
+            let active = &self.membership.active;
+            self.nat.referrers.retain(|id, _| {
+                passive.contains_key(id) || active.values().any(|a| a.node_id == *id)
+            });
+        }
         for r in records {
             self.nat.referrers.insert(r.node_id, from);
         }
