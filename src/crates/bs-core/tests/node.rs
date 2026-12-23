@@ -616,6 +616,114 @@ fn shed_rule_drops_unreachable_layer() {
     assert!(!trees[2].subscribed && trees[2].parent.is_none());
 }
 
+/// A link toward viewer 2 that loses the last five source symbols of every burst.
+fn lossy_tail(to: std::net::SocketAddr, s: &RaptorQSymbol) -> bool {
+    to == addr(2) && s.esi >= 11
+}
+
+/// A link toward viewer 2 that loses most of every fourth burst.
+fn lossy_fourth(to: std::net::SocketAddr, s: &RaptorQSymbol) -> bool {
+    to == addr(2) && s.block.j() % 4 == 0 && s.esi >= 6
+}
+
+fn link_sheds(h: &Harness, v: std::net::SocketAddr) -> Vec<(Instant, u8, u32)> {
+    h.events(v)
+        .into_iter()
+        .filter_map(|(t, e)| match e {
+            Event::LinkShed {
+                top_layer,
+                link_kbps,
+                ..
+            } => Some((t, top_layer, link_kbps)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn short_chunks(h: &Harness, v: std::net::SocketAddr) -> usize {
+    h.count_events(v, |e| {
+        matches!(e, Event::ChunkPlayed { layers_complete, layers_subscribed, backfill: false, .. }
+            if layers_complete < layers_subscribed)
+    })
+}
+
+/// Ch1 §1.1.5: a viewer on a link slower than its three trees loses a third of
+/// every push burst. The viewer plays short and sheds its top layer. The layer
+/// stays away while the bursts show the slow link, and returns on a fast one.
+#[test]
+fn slow_link_sheds_top_layer_until_the_link_is_faster() {
+    let mut h = Harness::new();
+    h.params.shed_hysteresis = secs(1.0);
+    let (p, v) = pub_and_viewer(&mut h);
+    h.run_for(secs(4.0));
+    assert!(link_sheds(&h, v).is_empty());
+    // The link carries 5 Mbps of symbols and drops what does not fit. The PULL
+    // path shares the link, so the repairs do not arrive either.
+    h.link_kbps_toward.insert(v, 5000);
+    h.drop_symbol_if = Some(lossy_tail);
+    h.drop_types.insert((p, FrameType::BLOCK_TRANSMISSION));
+    let start = h.now;
+    while link_sheds(&h, v).is_empty() && h.now < start + secs(10.0) {
+        h.run_for(secs(0.25));
+    }
+    let sheds = link_sheds(&h, v);
+    assert_eq!(sheds.len(), 1, "one link shed");
+    let (shed_at, top, link_kbps) = sheds[0];
+    assert_eq!(top, 1);
+    assert!(
+        (4900..=5100).contains(&link_kbps),
+        "measured {link_kbps} kbps"
+    );
+    assert_eq!(h.node(v).top_layer(), 1);
+    let trees = h.node(v).trees();
+    assert!(!trees[2].subscribed && !trees[2].assigned && trees[2].parent.is_none());
+    // Two layers fit the link: the loss stops with the shed, the link stays slow.
+    h.drop_symbol_if = None;
+    h.drop_types.clear();
+    // The first return is due after four times the hysteresis. The link is still
+    // too slow for three trees, so no return occurs and no data is put at risk.
+    h.run_until(shed_at + secs(9.0));
+    assert_eq!(h.node(v).top_layer(), 1);
+    assert!(h.node(v).trees()[2].parent.is_none());
+    let trees = h.node(v).trees();
+    assert!(trees[0].parent.is_some() && trees[1].parent.is_some());
+    // The link gets faster, and the layer returns at the next attempt.
+    h.link_kbps_toward.clear();
+    h.run_for(secs(5.0));
+    assert_eq!(h.node(v).top_layer(), 2);
+    assert!(h.node(v).trees()[2].parent.is_some());
+    assert_eq!(link_sheds(&h, v).len(), 1);
+}
+
+/// Ch1 §1.1.5: loss on a link that is fast enough is not the node's own link. The
+/// chunks play short, and no layer is shed for the link.
+#[test]
+fn loss_on_a_fast_link_sheds_no_layer() {
+    let mut h = Harness::new();
+    let (p, v) = pub_and_viewer(&mut h);
+    h.run_for(secs(4.0));
+    h.drop_symbol_if = Some(lossy_tail);
+    h.drop_types.insert((p, FrameType::BLOCK_TRANSMISSION));
+    h.run_for(secs(8.0));
+    let short = short_chunks(&h, v);
+    assert!(short >= 8, "chunks play short: {short}");
+    assert!(link_sheds(&h, v).is_empty());
+}
+
+/// Ch1 §1.1.5: loss on a slow link that the PULL zone repairs in time costs no layer.
+#[test]
+fn repaired_loss_on_a_slow_link_sheds_no_layer() {
+    let mut h = Harness::new();
+    let (_p, v) = pub_and_viewer(&mut h);
+    h.run_for(secs(4.0));
+    h.link_kbps_toward.insert(v, 6000);
+    h.drop_symbol_if = Some(lossy_fourth);
+    h.run_for(secs(10.0));
+    assert!(h.count_events(v, |e| matches!(e, Event::BlockPulled { .. })) > 0);
+    assert!(link_sheds(&h, v).is_empty());
+    assert_eq!(h.node(v).top_layer(), 2);
+}
+
 /// Ch1 §1.3.1 STREAM_END: the source signs a STREAM_END; children verify it,
 /// forward it down their subtrees and terminate; a forged one is ignored.
 #[test]

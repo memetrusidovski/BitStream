@@ -467,6 +467,18 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
                 serde_json::json!(if t == 0 { 0.0 } else { a as f64 / t as f64 }),
             );
         }
+        // Per label: layers shed for a viewer's own download link (Ch1 §1.1.5).
+        let mut link_sheds: std::collections::BTreeMap<String, u64> = Default::default();
+        for n in nodes.iter().filter(|n| !n.node.is_source()) {
+            *link_sheds.entry(n.label.clone()).or_default() += n.node.link_sheds();
+        }
+        facts.insert(
+            "link_sheds".into(),
+            serde_json::json!(link_sheds.values().sum::<u64>()),
+        );
+        for (l, c) in link_sheds {
+            facts.insert(format!("link_sheds:{l}"), serde_json::json!(c));
+        }
         let (ps, pn) = (sum(|n| n.parity_sum), sum(|n| n.parity_n));
         facts.insert(
             "parity_mean".into(),

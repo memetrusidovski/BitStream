@@ -68,6 +68,22 @@ No global measurement is required. Capacity shortage manifests locally, as failu
 
 $D_{\text{max}}$ overflow and capacity saturation are thus the *same condition* with the same response: shed a layer rather than deepen the tree past its latency budget.
 
+### 5.3.1 Shedding for a Slow Download Link
+
+The rule of §5.3 reads join refusals, so it never fires for a peer that holds a parent in every tree but whose own download link is slower than the layers it subscribes to. That peer loses symbols in every tree, base layer included, and repairs through the PULL zone on the same full link. It **must** shed its top layer when all three conditions hold together:
+
+1.  **Loss inside the push bursts.** A parent sends a block's `BLOCK_PROOF` on the reliable tree stream and pushes the block's symbols back to back behind it. A source symbol still absent $400$ ms after the first frame of its block is *lost*. Over a $2$ s window, the lost share of pushed source symbols across the peer's current tree parents is $\ge 12\%$. A tree link counts only with $\ge 8$ closed bursts in the window. Late data moves a whole burst and loses none of it, so upstream delay cannot satisfy this condition.
+2.  **The measured link does not fit the load.** Symbols sent back to back arrive no closer together than the slowest link of the path allows. The peer takes the arrival rate of each burst of $\ge 8$ symbols (payload bytes after the first symbol, divided by the time from first to last symbol) and uses the **fastest** burst of the window as the rate of its own download link $d$. The condition holds when $0.9 \cdot d$ is below the pushed rate of the trees it receives: the trees of its subscribed layers and the trees it relays, each at $B_m \cdot (K + P)/K$ with the default parity. The remaining $10\%$ is for PULL repairs and control frames.
+3.  **Chunks play short.** At least $4$ of the last $8$ steady chunks played with fewer layers than subscribed. Loss that parity and the PULL zone repair costs no layer.
+
+Condition 1 alone does not name the peer's link, since a parent with a full uplink loses the same symbols. Condition 2 alone is harmless: a slow link that loses nothing costs nothing.
+
+**Effect.** The peer sheds one layer as in §5.3 rule 3. It also stops relaying every assigned tree that carries a layer above the ones it kept, which is the one exception to §5.3 rule 4: the peer cannot feed children what its own link drops. It releases the children of those trees at once with `DISCONNECT` reason `DEMOTED` and re-registers its record. An ingress node is exempt from the exception. No second verdict is taken for $\Delta_{\text{buffer}} + 2$ s after a shed, because repairs of the chunks already buffered keep the link full for that long.
+
+**Return.** A layer shed by this rule returns only when the measured rate fits it: $0.9 \cdot d$ covers the pushed rate with that layer added. The layers the peer still holds keep measuring the link, so no trial of the shed layer is needed. The first return is not attempted before $4 \times$ the shed hysteresis, and each further link shed doubles the wait up to $32 \times$. When every wanted layer is back, the peer relays its assigned trees again.
+
+**Limits.** The rate measure needs arrival timestamps per datagram. An implementation that stamps a whole receive batch with one instant measures no limit, and the rule never fires. Path jitter stretches some bursts and compresses others. A compressed burst reads fast and blocks the shed; a fast link reads slow only if jitter stretches every burst of the window, and conditions 1 and 3 must still hold.
+
 ## 5.4 Source-Side Base-Layer Reserve
 
 The base layer is the protocol's floor and is protected by the broadcaster directly. The source reserves at least $R_{\text{src}} = 3 \cdot b_0 \cdot \Omega$ of its own upload capacity as a **base-layer emergency pool** — three full copies of $L_0$, however it is currently striped — held back from ordinary child allocation. Its ordinary slots are those of a relay assigned to every tree with that reserve removed:

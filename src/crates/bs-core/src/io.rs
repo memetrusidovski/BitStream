@@ -184,6 +184,15 @@ pub enum Event {
         /// Highest layer still subscribed.
         top_layer: u8,
     },
+    /// The node's own download link lost the data, and the top layer was shed.
+    LinkShed {
+        /// Highest layer still subscribed.
+        top_layer: u8,
+        /// Share of pushed source symbols the link lost, in thousandths.
+        loss_permille: u16,
+        /// Measured payload rate of the link, kbps.
+        link_kbps: u32,
+    },
     /// A frame's validation block failed proof of work, address binding or signature.
     ValidationRejected {
         /// Sender.

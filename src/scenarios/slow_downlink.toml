@@ -1,0 +1,50 @@
+# Ten viewers on a 5 Mbps download link among twenty on an open link. The stream
+# costs more than 5 Mbps with its overhead, so the slow viewers must shed the top
+# layer for their own link and keep two layers (Ch1 §1.1.5).
+seed = 1
+duration_s = 90.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 100000
+
+[[viewers]]
+label = "relays"
+count = 20
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 6.0 }
+
+[[viewers]]
+label = "slow"
+count = 10
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+download_kbps = 5000.0
+top_layer = 2
+join_s = { min = 2.0, max = 8.0 }
+
+[network]
+regions = 1
+loss = 0.0
+
+[kpis]
+# A third of the viewers starve until the shed, and the buffer plays out 3 s more.
+psr_max = 0.03
+sjl_mean_max_s = 5.0
+sjl_p95_max_s = 8.0
+# A parent that stalls on the full link is repaired after the shed frees the link.
+repair_median_max_s = 3.0
+repair_p95_max_s = 6.0
+
+[kpis.facts_max]
+"psr:slow" = 0.08
+"psr:relays" = 0.001
+# A viewer on an open link sheds no layer for its link.
+"link_sheds:relays" = 0
+# One shed for each slow viewer, and no return to a link that cannot carry the layer.
+"link_sheds:slow" = 12
+
+[kpis.facts_min]
+"link_sheds:slow" = 10

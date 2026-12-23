@@ -1913,6 +1913,13 @@ impl Driver {
                 child.short()
             ),
             Event::LayerShed { top_layer } => warn!("shed to layer {top_layer}"),
+            Event::LinkShed {
+                top_layer,
+                loss_permille,
+                link_kbps,
+            } => warn!(
+                "download link of {link_kbps} kbps lost {loss_permille} of 1000 symbols, shed to layer {top_layer}"
+            ),
             Event::JoinRoundFailed {
                 tree,
                 failed_rounds,

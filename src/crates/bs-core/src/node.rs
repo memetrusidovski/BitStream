@@ -29,6 +29,7 @@ use crate::Lifecycle;
 mod audit;
 mod balance;
 mod dht;
+mod downlink;
 mod incentive;
 mod membership;
 mod nat;
@@ -39,6 +40,7 @@ mod resize;
 use audit::AuditState;
 use dht::DhtState;
 pub use dht::DiscoveryMode;
+use downlink::DownlinkState;
 use incentive::IncentiveState;
 pub use membership::MembershipState;
 pub use pull::PullState;
@@ -124,6 +126,7 @@ pub struct Node {
     shed_retry_at: Option<Instant>,
     /// Sheds since the node last held every layer it wants.
     shed_count: u32,
+    downlink: DownlinkState,
     swarm: SwarmBuffer,
     sessions: BTreeMap<PeerAddr, Session>,
     passive: BTreeMap<NodeId, PeerRecord>,
@@ -248,6 +251,7 @@ impl Node {
             top_layer,
             shed_retry_at: None,
             shed_count: 0,
+            downlink: DownlinkState::default(),
             swarm,
             sessions: BTreeMap::new(),
             passive: BTreeMap::new(),
@@ -763,6 +767,14 @@ impl Node {
             set
         } else {
             TreeSet::EMPTY
+        };
+        // RULE: A node that shed a layer for its own link relays no tree above the
+        //       layers the link carries. The node cannot feed what the link drops.
+        let assigned = match self.downlink.cap {
+            Some(cap) if !self.is_ingress() => {
+                assigned.intersection(matrix.trees_for_layer_prefix(cap))
+            }
+            _ => assigned,
         };
         for t in &mut self.trees {
             t.subscribed = subscribed.contains(t.id);
@@ -1353,6 +1365,11 @@ impl Node {
         if self.top_layer >= wanted {
             self.shed_retry_at = None;
             self.shed_count = 0;
+            self.downlink_recovered();
+            return;
+        }
+        if !self.downlink_allows_return() {
+            self.shed_retry_at = Some(self.now + self.params.shed_hysteresis);
             return;
         }
         self.top_layer += 1;
@@ -2533,6 +2550,9 @@ impl Node {
                 self.trees[id.index()].old_parent = None;
             }
             if let Some(c) = self.trees[id.index()].children.remove(&from) {
+                // RULE: A child that left by its own DISCONNECT starts a new receipt
+                //       count on its return, as after any other removal.
+                self.forget_child_receipts_in(id, from);
                 self.emit(Event::ChildRemoved {
                     tree: id.0,
                     child: c.node_id,
@@ -2686,6 +2706,7 @@ impl Node {
             return;
         }
         if is_current {
+            self.downlink_proof(from, tree, bp.segment, bp.block.0);
             self.first_push_chunk
                 .entry(tree.0)
                 .or_insert((bp.segment, bp.block.chunk()));
@@ -2759,6 +2780,7 @@ impl Node {
     }
 
     fn on_symbol(&mut self, from: PeerAddr, s: RaptorQSymbol) {
+        self.downlink_symbol(from, &s);
         if self.swarm.is_verified(s.segment, s.block) {
             if self.swarm.take_late_source(s.segment, s.block, s.esi) {
                 self.credit_late_source(from);
@@ -3304,6 +3326,9 @@ impl Node {
                     layers_complete: p.layers_complete,
                     layers_subscribed: subscribed.min(p.layers_total),
                 });
+                let short = p.layers_complete < subscribed.min(p.layers_total);
+                let steady = self.is_steady_chunk(SegmentSeq(seg), c);
+                self.downlink_chunk(steady.then_some(short));
             }
             self.swarm.gc(now);
         }

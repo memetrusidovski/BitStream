@@ -67,6 +67,9 @@ The `internet_*.toml` gates model paths the LAN gates never see.
 | `internet_rtt_step` | Every path three times longer from 40 s |
 | `internet_lossy_parity1` | 2 % loss at 80 ms with parity 1 |
 
+`slow_downlink` uses `download_kbps` to put ten viewers on a 5 Mbps link. They
+must shed the top layer for their own link, and no other viewer sheds one.
+
 They use two keys the other gates do not:
 
 ```toml

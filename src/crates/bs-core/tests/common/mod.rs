@@ -148,6 +148,13 @@ pub struct Harness {
     pub drop_types: HashSet<(SocketAddr, bs_wire::FrameType)>,
     /// RaptorQ symbols of these (segment, block index) keys are dropped on the wire.
     pub drop_symbols_of: HashSet<(u32, u16)>,
+    /// Drop each RaptorQ symbol for which the test returns true. The arguments are
+    /// the receiver and the symbol (a download link that loses a part of each burst).
+    pub drop_symbol_if: Option<fn(SocketAddr, &bs_wire::frames::RaptorQSymbol) -> bool>,
+    /// Download link of an address, kbps of symbol payload. The RaptorQ symbols
+    /// toward the address arrive one after the other at that rate.
+    pub link_kbps_toward: HashMap<SocketAddr, u32>,
+    link_free_at: HashMap<SocketAddr, Instant>,
     /// Corrupt source symbol 0 of this block in flight.
     pub poison: Option<(SegmentSeq, BlockIndex)>,
     /// Corrupt source symbol 0 of every block sent by this node (a poisoning relay).
@@ -184,6 +191,9 @@ impl Harness {
             drop_from: HashSet::new(),
             drop_types: HashSet::new(),
             drop_symbols_of: HashSet::new(),
+            drop_symbol_if: None,
+            link_kbps_toward: HashMap::new(),
+            link_free_at: HashMap::new(),
             poison: None,
             poison_all_from: None,
             impersonate: HashMap::new(),
@@ -347,6 +357,9 @@ impl Harness {
                     if self.drop_symbols_of.contains(&(s.segment.0, s.block.0)) {
                         return;
                     }
+                    if self.drop_symbol_if.is_some_and(|f| f(to, s)) {
+                        return;
+                    }
                 }
                 if let Frame::RaptorQSymbol(s) = &mut frame {
                     let targeted = self
@@ -361,6 +374,14 @@ impl Harness {
                 }
                 let base = not_before.map(|t| t.max(self.now)).unwrap_or(self.now);
                 let mut at = base + LATENCY;
+                if let (Frame::RaptorQSymbol(s), Some(kbps)) =
+                    (&frame, self.link_kbps_toward.get(&to))
+                {
+                    let free = self.link_free_at.entry(to).or_insert(Instant::ZERO);
+                    let start = (*free).max(at);
+                    *free = start + Duration(s.payload.len() as u64 * 8_000 / *kbps as u64);
+                    at = *free;
+                }
                 let code = match channel {
                     Channel::Udp => 0,
                     Channel::Control => 1,

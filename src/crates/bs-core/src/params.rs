@@ -47,6 +47,16 @@ pub struct Params {
     pub warming_exempt_rounds: u32,
     /// Hysteresis before re-joining a shed layer.
     pub shed_hysteresis: Duration,
+    /// Time after the first symbol of a block at which an absent source symbol
+    /// counts as lost on the link (Ch1 §1.1.5).
+    pub downlink_burst_wait: Duration,
+    /// Time span of closed bursts the slow-link test looks at.
+    pub downlink_window: Duration,
+    /// Share of pushed source symbols lost over the parent links at which the
+    /// slow-link test holds.
+    pub downlink_loss_share: f64,
+    /// Share of the measured download link that the pushed trees can take.
+    pub downlink_usable: f64,
     /// Greedy upward-migration evaluation interval (Ch1 §1.2.3).
     pub tau_migrate: Duration,
     /// Join retry backoff base.
@@ -219,6 +229,10 @@ impl Default for Params {
             shed_after_failed_rounds: 2,
             warming_exempt_rounds: 4,
             shed_hysteresis: Duration::from_secs(10),
+            downlink_burst_wait: Duration::from_millis(400),
+            downlink_window: Duration::from_secs(2),
+            downlink_loss_share: 0.12,
+            downlink_usable: 0.9,
             tau_migrate: Duration::from_secs(5),
             join_backoff: Duration::from_millis(250),
             c_a: 8,

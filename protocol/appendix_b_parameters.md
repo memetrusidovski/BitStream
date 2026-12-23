@@ -58,6 +58,10 @@ To ensure uniform behavior across different implementations, the protocol define
 | $\sigma_{\text{full}}$ | $1.28$ | ratio | $\Omega/(1-r_{\text{pull}})$ — capacity ratio below which full bitrate is not deliverable and layer shedding applies, mean upload $< 7.7$ Mbps (Ch1 §1.1.5) |
 | Shed rounds | $2$ | rounds | Consecutive failed join rounds in any tree of a layer before shedding that layer and all above it (Ch1 §1.1.5) |
 | Shed hysteresis | $10$ | s | Cool-down before a shed layer's trees are retried; never applies to a relay's own assigned trees, which stay in its join set (Ch1 §1.1.5 §5.3) |
+| Link-shed burst wait | $400$ | ms | Time after the first frame of a block at which an absent pushed source symbol counts as lost on the peer's download link (Ch1 §1.1.5 §5.3.1) |
+| Link-shed window | $2$ | s | Span of closed bursts the slow-link test reads |
+| Link-shed loss share | $12$ | % | Lost share of pushed source symbols over the window at which the loss condition holds |
+| Link-shed usable share | $0.9$ | ratio | Share of the measured download rate the pushed trees can take; the rest is for PULL repairs and control frames |
 | Source reserve $R_{\text{src}}$ | $3 \cdot b_0 \cdot \Omega$ | Mbps | Broadcaster upload held back as the base-layer emergency pool ($\approx 5.2$ Mbps at the reference ladder); delegated to ingress relays when the source is behind NAT (Ch1 §1.1.5 §5.4, Ch6 §6.3.3) |
 | NodeClass | `0x00`/`0x01`/`0x02` | code | `RELAY` / `LEAF` / `LEAF_PRIVATE` (Ch1 §1.2.5) |
 | TreeState | `SERVING`/`WARMING`/`UNPARENTED` | 2 bits | Per-tree state in `PROBE_RESPONSE.Flags` bits 5–6; only `WARMING` exempts a join round from the shed rule (Ch1 §1.2.2, App D §D.4.7) |
