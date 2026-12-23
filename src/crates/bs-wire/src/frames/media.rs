@@ -4,7 +4,7 @@
 use bytes::{Buf, BufMut, Bytes};
 
 use crate::codec::{
-    get_u16, get_u32, get_u64, get_u8, get_vec, put_reserved, skip_reserved, Decode, Encode,
+    get_u16, get_u32, get_u64, get_u8, get_vec, need, put_reserved, skip_reserved, Decode, Encode,
 };
 use crate::consts::SYMBOL_SIZE;
 use crate::error::{Result, WireError};
@@ -346,6 +346,9 @@ impl BlockTransmission {
         let segment = SegmentSeq(get_u32(buf, "BlockTransmission.segment")?);
         let block = BlockIndex(get_u16(buf, "BlockTransmission.block")?);
         let h = get_u16(buf, "BlockTransmission.proof_len")? as usize;
+        // SECURITY: A short frame can declare 65535 hashes. Check the bytes first, so
+        //           the reserve never exceeds the payload.
+        need(buf, h * Hash::LEN, "BlockTransmission.proof")?;
         let mut siblings = Vec::with_capacity(h);
         for _ in 0..h {
             siblings.push(Hash::decode(buf)?);
