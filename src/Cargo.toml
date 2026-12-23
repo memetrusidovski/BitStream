@@ -10,6 +10,8 @@ members = [
     "crates/bs-player-api",
     "crates/bs-ingest",
 ]
+# The fuzz crate needs a nightly toolchain and cargo-fuzz; it is a workspace of its own.
+exclude = ["crates/bs-wire/fuzz"]
 
 [workspace.package]
 version = "0.1.0"

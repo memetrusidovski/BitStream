@@ -1,0 +1,27 @@
+# Fuzz targets for the wire decoder. Run with cargo-fuzz on a nightly toolchain:
+#
+#   cd src/crates/bs-wire && cargo +nightly fuzz run decode_frame
+[package]
+name = "bs-wire-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bs-wire = { path = ".." }
+
+[[bin]]
+name = "decode_frame"
+path = "fuzz_targets/decode_frame.rs"
+test = false
+doc = false
+bench = false
+
+# RULE: This crate is its own workspace. The main workspace pins a stable
+#       toolchain, and the sanitizer flags of cargo-fuzz need nightly.
+[workspace]

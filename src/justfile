@@ -18,6 +18,10 @@ fleet-up n profile="clean":
 fleet-down:
     fleet/down.sh
 
+# Fuzz the frame decoder. Needs a nightly toolchain and `cargo install cargo-fuzz`.
+fuzz target="decode_frame":
+    cd crates/bs-wire && cargo +nightly fuzz run {{target}}
+
 # Regenerate golden wire vectors after an intentional layout change.
 vectors:
     BS_UPDATE_VECTORS=1 cargo test -p bs-wire --test golden
