@@ -11,9 +11,9 @@
 //! symbols.
 //!
 //! Rate of the burst. Symbols that leave back to back arrive no closer than the
-//! slowest link of the path lets them. The fastest burst from any parent is
-//! therefore a measure of the node's own download link, whatever the queues hold
-//! and whatever the node sends on its uplink. A link that is slower than the
+//! slowest link of the path lets them. The fast bursts of a window are therefore
+//! a measure of the node's own download link, whatever the queues hold and
+//! whatever the node sends on its uplink. A link that is slower than the
 //! trees the node receives cannot carry them.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -30,6 +30,8 @@ use crate::time::{Duration, Instant};
 const MIN_BURSTS: u32 = 8;
 /// Symbols a burst needs before its arrival rate is a sample of the link.
 const TRAIN_MIN: u32 = 8;
+/// Quantile of the burst rates that measures the link, as a fraction: 9 of 10.
+const RATE_RANK: (usize, usize) = (9, 10);
 /// Steady chunks the short-chunk test looks at.
 const SHORT_WINDOW: u32 = 8;
 /// Short chunks among the last `SHORT_WINDOW` that confirm the two measurements.
@@ -205,16 +207,20 @@ impl DownlinkState {
         Some(lost as f64 / (n as f64 * K_BLOCK as f64))
     }
 
-    /// Payload rate the download link can carry, kbps: the fastest burst of the
-    /// window. `None` if the window holds fewer than `MIN_BURSTS` rate samples.
+    /// Payload rate the download link can carry, kbps: the `RATE_RANK` quantile of
+    /// the burst rates in the window. `None` if the window holds fewer than
+    /// `MIN_BURSTS` rate samples.
     ///
-    /// WHY: A burst from a slow parent, or one that shared the link with a second
-    ///      burst, arrives slower than the link allows. No burst arrives faster.
+    /// WHY: A burst from a slow parent arrives slower than the link allows, so the
+    ///      measure sits high in the window. The fastest burst is no measure: a
+    ///      receive batch can stamp a whole burst with almost one instant.
     fn link_kbps(&self) -> Option<u32> {
         if (self.rates.len() as u32) < MIN_BURSTS {
             return None;
         }
-        self.rates.iter().map(|(_, r)| *r).max()
+        let mut rates: Vec<u32> = self.rates.iter().map(|(_, r)| *r).collect();
+        rates.sort_unstable();
+        Some(rates[(rates.len() - 1) * RATE_RANK.0 / RATE_RANK.1])
     }
 
     fn note_chunk(&mut self, short: bool) {
@@ -553,16 +559,28 @@ mod tests {
         assert_eq!(d.link_kbps(), Some(4000));
     }
 
-    /// Ch1 §1.1.5: the fastest burst is the link. A slow parent does not hide it.
+    /// Ch1 §1.1.5: the fast bursts are the link. A slow parent does not hide it.
     #[test]
-    fn fastest_burst_is_the_link() {
+    fn fast_bursts_are_the_link() {
         let mut d = DownlinkState::default();
         let t0 = Instant::ZERO + Duration::from_secs(1);
         let (a, b) = ((peer(1), 1), (peer(2), 2));
         push_spaced(&mut d, a, 0, 10, 16, t0, Duration::from_millis(4));
-        push_spaced(&mut d, b, 10, 1, 16, t0, Duration::from_micros(400));
+        push_spaced(&mut d, b, 10, 3, 16, t0, Duration::from_micros(400));
         d.roll(t0 + WAIT, WAIT, WINDOW);
         assert_eq!(d.link_kbps(), Some(20_000));
+    }
+
+    /// One burst that a receive batch compressed does not raise the measure.
+    #[test]
+    fn one_compressed_burst_is_no_measure() {
+        let mut d = DownlinkState::default();
+        let t0 = Instant::ZERO + Duration::from_secs(1);
+        let a = (peer(1), 1);
+        push_spaced(&mut d, a, 0, 19, 16, t0, Duration::from_millis(2));
+        push_spaced(&mut d, a, 19, 1, 16, t0, Duration::from_micros(1));
+        d.roll(t0 + WAIT, WAIT, WINDOW);
+        assert_eq!(d.link_kbps(), Some(4000));
     }
 
     /// A burst that lost symbols still shows the link: the rest keep their spacing.
