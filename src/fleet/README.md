@@ -57,6 +57,11 @@ It needs docker and `fleet/media/sample.mp4` (or `BS_FLEET_FILE`). The rules are
 Profiles (`profiles/*.env`): `clean`, `lossy` (40 ms +-10, 2 % loss), `cellular`
 (120 ms +-40, 8 % loss, 8 Mbit/s). Add a profile by adding an env file.
 
+Slow download links: `up.sh --slow 6 --down-rate 5mbit` adds six viewers whose
+received traffic is limited to that rate. Their result folders start with `slow-`.
+A profile shapes only what a container sends, so this is the one way to limit a
+viewer's download.
+
 Files:
 
 | File | Role |

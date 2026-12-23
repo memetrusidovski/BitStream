@@ -59,6 +59,19 @@ services:
       - results:/results
     networks: [swarm]
 
+  # Viewers behind a slow download link: up.sh --slow N --down-rate 5mbit.
+  # Their host names start with "slow-", which report.py reads as the group.
+  slowviewer:
+    extends:
+      service: viewer
+    depends_on: [publisher]
+    # No slow viewer starts unless up.sh asks for some.
+    deploy:
+      replicas: 0
+    environment:
+      BS_DOWN_RATE: "${BS_DOWN_RATE:-5mbit}"
+      BS_HOST_PREFIX: "slow-"
+
 networks:
   swarm:
     driver: bridge

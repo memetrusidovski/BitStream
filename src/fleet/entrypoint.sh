@@ -6,7 +6,7 @@ set -euo pipefail
 ROLE="${BS_ROLE:-viewer}"
 PROFILE="${BS_NETEM_PROFILE:-clean}"
 # Each run gets its own directory so reports never mix runs.
-OUT="/results/${BS_RUN_ID:-run}/$(hostname)"
+OUT="/results/${BS_RUN_ID:-run}/${BS_HOST_PREFIX:-}$(hostname)"
 # Parity comes from the netem profile (clean 1, lossy 4, cellular 5) unless overridden.
 if [ -z "${BS_PARITY:-}" ] && [ -f "/profiles/${PROFILE}.env" ]; then BS_PARITY="$(grep ^BS_PARITY= "/profiles/${PROFILE}.env" | cut -d= -f2)"; fi
 export BS_PARITY="${BS_PARITY:-1}"
