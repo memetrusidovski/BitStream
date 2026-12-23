@@ -232,7 +232,7 @@ impl Default for Params {
             downlink_burst_wait: Duration::from_millis(400),
             downlink_window: Duration::from_secs(2),
             downlink_loss_share: 0.12,
-            downlink_usable: 0.9,
+            downlink_usable: 0.8,
             tau_migrate: Duration::from_secs(5),
             join_backoff: Duration::from_millis(250),
             c_a: 8,
