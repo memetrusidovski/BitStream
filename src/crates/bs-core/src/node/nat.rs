@@ -1104,6 +1104,12 @@ impl Node {
         self.request_bridge(tree);
     }
 
+    /// Records with a remembered referrer.
+    #[doc(hidden)]
+    pub fn referrer_count(&self) -> usize {
+        self.nat.referrers.len()
+    }
+
     /// Counters for reports.
     pub fn nat_counters(&self) -> (u64, u64, u64, u64) {
         (

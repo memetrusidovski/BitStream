@@ -142,6 +142,12 @@ impl Node {
         self.incentive.deadline_evictions
     }
 
+    /// NodeIDs with a known public key.
+    #[doc(hidden)]
+    pub fn known_key_count(&self) -> usize {
+        self.incentive.known_keys.len()
+    }
+
     /// Receipts held as uploader.
     pub fn receipt_count(&self) -> usize {
         self.incentive.receipts.len()

@@ -352,6 +352,12 @@ impl Node {
         self.membership.forward_joins += 1;
     }
 
+    /// Joiners that sent JOIN and hold no open session yet.
+    #[doc(hidden)]
+    pub fn pending_joiner_count(&self) -> usize {
+        self.membership.pending_joiners.len()
+    }
+
     /// Add a peer to the Active Set, evicting a random member with no tree role if
     /// the set is full and `force` (JOIN, FORWARD_JOIN leaf, HIGH priority) applies.
     pub(super) fn active_add(&mut self, addr: PeerAddr, record: PeerRecord, force: bool) -> bool {

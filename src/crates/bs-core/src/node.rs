@@ -365,6 +365,11 @@ impl Node {
     pub fn passive_len(&self) -> usize {
         self.passive.len()
     }
+    /// Address prefixes observed so far.
+    #[doc(hidden)]
+    pub fn observed_prefix_count(&self) -> usize {
+        self.observed_prefixes.len()
+    }
     /// Active Set target `c_a_eff`.
     pub fn active_set_target(&self) -> usize {
         self.active_target()

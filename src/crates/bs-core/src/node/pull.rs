@@ -159,6 +159,12 @@ impl Node {
             .insert((m.segment.0, m.chunk_index), bf);
     }
 
+    /// Bitfields held, over all senders.
+    #[doc(hidden)]
+    pub fn bitfield_count(&self) -> usize {
+        self.pull.bitfields.values().map(|per| per.len()).sum()
+    }
+
     /// A neighbour's bitfield.
     pub(super) fn on_bitfield(&mut self, from: PeerAddr, bf: BufferStateBitfield) {
         let key = (bf.segment.0, bf.start.chunk());
