@@ -20,11 +20,11 @@ Protocol `Version` lives **only** here — payload structures do not repeat it. 
 
 | Transport | Used for | Frames |
 | :--- | :--- | :--- |
-| **Plain UDP** (pre-session) | DHT discovery/registration and first contact, before any QUIC session exists. These frames carry the 152-byte S/Kademlia validation block (Ch2 §2.2.3). | PING, PONG, FIND_NODE, FIND_VALUE, REGISTER_PEER, GET_PEERS, STORE_RECORD, STORE_RECORD_ACK, PUNCH_REQUEST, JOIN, PROBE, PROBE_RESPONSE |
+| **Plain UDP** (pre-session) | DHT discovery/registration and first contact, before any QUIC session exists. These frames carry the 152-byte S/Kademlia validation block (Ch2 §2.2.3). | PING, PONG, FIND_NODE, FIND_VALUE, REGISTER_PEER, GET_PEERS, STORE_RECORD, STORE_RECORD_ACK, PUNCH_REQUEST, JOIN, PROBE, PROBE_RESPONSE, FIND_NODE_RESPONSE, FIND_VALUE_RESPONSE, COOKIE, COOKIE_ECHO |
 | **QUIC bidirectional stream** (control) | Post-handshake control traffic, protected by QUIC encryption + the per-session HMAC of Ch3 §3.2.2. No validation block repeated. | NEIGHBOR, SHUFFLE, DISCONNECT, DRAIN_NOTICE, ACCEPTED, FORWARD_JOIN, GOSSIP_EXCHANGE, ROSTER, RANK_PROOF, MANIFEST, MANIFEST_UPDATE, MANIFEST_REQUEST, BLOCK_PROOF, BLOCK_TRANSMISSION, BUFFER_STATE_BITFIELD, PULL_REQUEST, PROOF_OF_UPLOAD, CHOKE_STATE, REPUTATION_AUDIT_GOSSIP, RELAY_PROPOSAL, RELAY_BIND, STREAM_END, PUNCH_REQUEST (forwarded form) |
 | **QUIC datagram** (RFC 9221, unreliable) | High-rate media symbols where retransmission is replaced by FEC. | RAPTORQ_SYMBOL (optionally BUFFER_STATE_BITFIELD) |
 
-**Frames valid without a session.** A receiver handles a frame from plain UDP only if its type is in the plain UDP row. It drops every other type from plain UDP before any state change. A receiver handles a frame from a QUIC stream or datagram only while its session with the sender is open.
+**Frames valid without a session.** A receiver handles a frame from plain UDP only if its type is in the plain UDP row. It drops every other type from plain UDP before any state change. A receiver handles a frame from a QUIC stream or datagram only while its session with the sender is open. A receiver serves a plain UDP request that leaves state or draws a larger answer only with a valid address cookie or an open session (Ch2 §2.2.4).
 
 Connection migration is **not a frame**: WiFi↔cellular handover uses QUIC-native path validation with 64-bit Connection IDs (Ch6 §6.2).
 
@@ -66,6 +66,10 @@ Connection migration is **not a frame**: WiFi↔cellular handover uses QUIC-nati
 | `0x20` | `PROOF_OF_UPLOAD` | Ch5 §5.2.3 | One receipt per segment per tree: block bitmap, `LossRate`, `RxFlags`, both NodeIDs, plus the child's `K_avail`/`AssignedTrees`/`NodeClass` advertisement |
 | `0x21` | `CHOKE_STATE` | §D.4.13 | 0=CHOKE, 1=UNCHOKE, 2=UNCHOKE_OPTIMISTIC |
 | `0x22` | `REPUTATION_AUDIT_GOSSIP` | Ch5 §5.3.3 + §D.4.18 | Signed accusations carrying their evidence and the accuser's `RANK_PROOF`; at most 2 accusations per frame |
+| `0x23` | `COOKIE` | Ch2 §2.2.4 + §D.4.21 | Address cookie a responder issues before it serves a request |
+| `0x24` | `COOKIE_ECHO` | Ch2 §2.2.4 + §D.4.21 | A plain UDP request together with the cookie its sender holds |
+| `0x25` | `FIND_NODE_RESPONSE` | §D.4.6 | |
+| `0x26` | `FIND_VALUE_RESPONSE` | §D.4.6 | |
 | `0x30` | `RELAY_PROPOSAL` | Ch6 §6.3.3 | |
 | `0x31` | `RELAY_BIND` | Ch6 §6.3.3 | |
 
@@ -130,6 +134,7 @@ A receiver reads `TTL` as $\min(\text{TTL}, TTL_{\text{active}})$.
 [Header][Validation Block 152B][Target Key 32B]
 Response: [Header][Guardian NodeID 32B][Result Kind 1B (0=closer nodes, 1=value)][Count 1B][Records ...]
 ```
+The response travels under its own code: `FIND_NODE_RESPONSE` (0x25) answers `FIND_NODE`, and `FIND_VALUE_RESPONSE` (0x26) answers `FIND_VALUE`. A response with one IPv4 and two IPv6 records is as long as a request, so length cannot tell the two apart.
 Records are Peer Records (Ch2 §2.3.3) for node results, or the value payload (e.g., a Stream Record in its canonical layout, Ch2 §2.3.3) for value results.
 
 ### D.4.6b GET_PEERS (0x0B) — plain UDP
@@ -173,6 +178,7 @@ The signature covers every preceding byte after the header.
 *   **Slicing matrix** entries are exactly the output of the allocation rule of Ch1 §1.2 §4.2.1. `BitrateKbps` is the tree's declared bitrate and is the value every slot computation uses (Ch1 §1.2 §1.3). All trees of one layer share a `Priority`; lower is shed first; the layer-0 trees are never shed.
 *   **`EffectiveSegmentSeq`** is the first segment emitted on the new layout — the end of the 5-segment migration window (Ch1 §1.2 §4.5). A `MANIFEST_UPDATE` is accepted only if `SlicingMatrixVersion` is strictly greater than the last accepted version. During the window the source additionally emits, on every tree that exists only in the new layout, that tree's new-layout stripe (Ch1 §1.2 §4.5 step 4); those blocks are duplicates of blocks the old layout is also carrying and are identified by the same `BlockIndex`, which does not depend on the matrix.
 *   **`SegmentSeq` starts at $1$.** Segment $0$ is never emitted, so a zero `LiveEdgeSegmentSeq` in `PROBE_RESPONSE` (§D.4.7) or a zero `EffectiveSegmentSeq` in the Stream Record (Ch2 §2.3.3) unambiguously means *none*.
+*   **`SegmentSeq` does not restart between runs of one stream key.** A publisher numbers the first segment of a run from its clock: the Unix time in seconds divided by the segment length, plus $1$. Every frame the publisher signed in an earlier run then carries a lower number than the current run, and the sequence window (Ch7 §7.1.2) and the `STREAM_END` rule (Ch1 §1.3.1) reject it. A publisher whose clock moves back between runs must wait until the clock passes the last segment of the earlier run. Viewers need no clock for this rule.
 
 ### D.4.9 BLOCK_PROOF (0x13)
 ```text
@@ -262,3 +268,10 @@ Sent by a parent to a child on the tree's QUIC stream when the parent will relea
 [NodeID 32B][K_avail 2B][NodeClass 1B][Flags 1B][AddrFamily 1B][IP 4/16B][Port 2B]   × EntryCount
 ```
 Sent by a relay parent to every child in tree `TreeID` on the tree's QUIC stream every $	au_{	ext{roster}}$. `ChildCount` is the parent's total children in this tree ($k$ in the election formulas). The entries are the parent's **top $R_{	ext{roster}} = 8$ children that are themselves relays of `TreeID`** (bit `TreeID`$-1$ of their `AssignedTrees` set), ordered by their advertised `K_avail` **in this tree** descending, ties by lowest NodeID; children that do not relay this tree are never listed, since they could not accept an orphan's `RELAY_JOIN_REQUEST(TreeID)`. Addresses are included because siblings are not generally in one another's Active Sets. **Data sources:** `K_avail`, `AssignedTrees` and `NodeClass` come from each child's most recent `PROOF_OF_UPLOAD` for this tree (§D.4.12) — the child advertisement, refreshed once per segment — and from its `NEIGHBOR` at admission; `Flags` (reachability) and the address are the parent's **observed** values for the session, never the child's own claim. A child whose last advertisement is older than $2$ segments is dropped from the roster. Full election semantics: Ch1 §1.2.3.
+
+### D.4.21 COOKIE (0x23) / COOKIE_ECHO (0x24) — plain UDP
+```text
+COOKIE:      [Header][Cookie 8B]
+COOKIE_ECHO: [Header][Cookie 8B][Inner Frame: Header + Payload]
+```
+The inner frame is one whole plain UDP frame with its own header. It must not be `COOKIE` or `COOKIE_ECHO`, and its length must fill the rest of the payload. Neither frame carries a Validation Block of its own. Ch2 §2.2.4 gives the cookie value and the exchange.

@@ -237,9 +237,8 @@ fn strategies_cover_the_registry() {
 }
 
 /// A FIND response with one IPv4 and two IPv6 contacts is `FindRequest::LEN` bytes
-/// long, and the decoder tells the two directions apart by length alone.
+/// long. The frame code names the direction, so the response decodes as a response.
 #[test]
-#[ignore = "codec ambiguity: this FIND response decodes as a request; the fix needs the direction"]
 fn find_response_as_long_as_a_request() {
     let mut runner = TestRunner::deterministic();
     let record = arb_peer_record();

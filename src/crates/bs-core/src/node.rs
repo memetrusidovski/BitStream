@@ -28,6 +28,7 @@ use crate::Lifecycle;
 
 mod audit;
 mod balance;
+mod cookie;
 mod dht;
 mod downlink;
 mod incentive;
@@ -229,6 +230,12 @@ pub struct Node {
     /// Reputation auditing (Ch5 §5.3).
     audit: AuditState,
     now: Instant,
+    /// Address cookies for plain-UDP requests.
+    cookies: cookie::CookieState,
+    /// Unix time of `Instant::ZERO`, microseconds.
+    wall_offset_us: u64,
+    /// Highest live edge a verified Stream Record named.
+    record_edge: SegmentSeq,
 }
 
 impl Node {
@@ -253,6 +260,11 @@ impl Node {
             c2_min: cfg.params.c2_min,
         };
         let identity = Identity::from_seed(identity_seed, difficulty);
+        // SECURITY: The cookie key must stay secret. The identity seed is secret.
+        let cookies = cookie::CookieState::new(
+            bs_crypto::blake3_hash(&[b"bitstream cookie key".as_slice(), &identity_seed].concat())
+                .0,
+        );
         let params = cfg.params.clone();
         let swarm = SwarmBuffer::new(&params);
         let node_class = match cfg.role {
@@ -330,8 +342,27 @@ impl Node {
             rank: RankState::default(),
             audit: AuditState::default(),
             now: Instant::ZERO,
+            cookies,
+            wall_offset_us: 0,
+            record_edge: SegmentSeq::NONE,
             cfg,
         }
+    }
+
+    /// Set the Unix time of `Instant::ZERO`.
+    ///
+    /// RULE: A driver whose clock is no shared clock must call this method before
+    ///       the first input. Peers compare the timestamps of each other.
+    ///
+    /// Args:
+    ///     unix_us: Unix time at `Instant::ZERO`, microseconds.
+    pub fn set_wall_offset(&mut self, unix_us: u64) {
+        self.wall_offset_us = unix_us;
+    }
+
+    /// Unix time now, microseconds. Every timestamp on the wire carries this clock.
+    pub(crate) fn wall_us(&self) -> u64 {
+        self.now.as_micros().saturating_add(self.wall_offset_us)
     }
 
     // ------------------------------------------------------------------ accessors
@@ -614,9 +645,13 @@ impl Node {
             self.dht_store_record();
             return;
         }
-        let (n, r, now) = (self.swarm_size, self.relay_count, self.now);
+        let (n, r, unix_s) = (
+            self.swarm_size,
+            self.relay_count,
+            self.wall_us() / 1_000_000,
+        );
         if let Some(p) = self.publisher.as_mut() {
-            let rec = p.stream_record(n, r, now);
+            let rec = p.stream_record(n, r, unix_s);
             self.out.push_back(Output::StoreRecord(rec));
         }
     }
@@ -740,6 +775,7 @@ impl Node {
                     });
                 } else {
                     self.publisher_key = Some(sr.publisher_pubkey);
+                    self.record_edge = self.record_edge.max(sr.live_edge_segment);
                     self.swarm_size = sr.swarm_size;
                     self.relay_count = sr.relay_count;
                     self.known_sample_log2 = sr.register_sample_log2;
@@ -2371,12 +2407,16 @@ impl Node {
     }
 
     fn on_frame(&mut self, from: PeerAddr, channel: Channel, frame: Frame) {
-        if channel == Channel::Udp {
+        let frame = if channel == Channel::Udp {
+            let Some(frame) = self.cookie_intake(from, frame) else {
+                return;
+            };
             // SECURITY: Plain UDP proves no source address. Only the frame types that
             //           carry their own proof or answer a request pass (App D §D.2).
             if !pre_session(&frame) {
                 return;
             }
+            frame
         } else {
             // SECURITY: A session channel means nothing without the session. The
             //           driver can deliver a frame after this node closed the session.
@@ -2386,7 +2426,8 @@ impl Node {
             }
             // Any session packet from a parent counts as liveness (Ch3 §3.3.2).
             self.note_alive(from, None);
-        }
+            frame
+        };
         match frame {
             Frame::Ping(p) => self.on_ping(from, p),
             Frame::Pong(p) => self.on_pong(from, p),
@@ -2438,6 +2479,8 @@ impl Node {
                 // DHT frames (Ch2): routed to the DHT module.
                 self.on_dht_frame(from, frame);
             }
+            // Plain UDP only; `cookie_intake` took both there.
+            Frame::Cookie(_) | Frame::CookieEcho(_) => {}
             Frame::Raw { .. } => {}
         }
     }
@@ -2445,7 +2488,7 @@ impl Node {
     /// Build the validation block of a plain frame for the peer at `to`.
     fn validation_block(&self, to: PeerAddr, ty: FrameType, body: &[u8]) -> ValidationBlock {
         self.identity
-            .validation_block(ty, self.dyn_nonce_for(to), self.now.as_micros(), body)
+            .validation_block(ty, self.dyn_nonce_for(to), self.wall_us(), body)
     }
 
     fn verify_vb(
@@ -2529,6 +2572,9 @@ impl Node {
             }),
             None,
         );
+        // WHY: The requests that follow a PING need a cookie. A cookie sent with
+        //      the PONG saves the round trip, and both frames stay below the PING.
+        self.send_cookie(from);
         if bound {
             self.reprobe_after_punch(from);
         }
@@ -2656,6 +2702,8 @@ impl Node {
             live_edge,
         };
         self.send(from, Channel::Udp, Frame::ProbeResponse(f), None);
+        // WHY: A JOIN follows the answer to a PROBE. See `on_ping`.
+        self.send_cookie(from);
     }
 
     fn on_disconnect(&mut self, from: PeerAddr, d: Disconnect, scope: Option<TreeId>) {
@@ -2713,6 +2761,11 @@ impl Node {
         }
         let Some(pk) = self.publisher_key else { return };
         if bs_crypto::Verifier::verify(&pk, &e.signable_bytes(), &e.signature).is_err() {
+            return;
+        }
+        // SECURITY: A STREAM_END that ends before the live edge is the end of an
+        //           earlier run. Segment numbers do not restart between runs.
+        if e.final_segment < self.swarm.live_edge.max(self.record_edge) {
             return;
         }
         let children: Vec<PeerAddr> = self
@@ -3274,7 +3327,7 @@ impl Node {
         let mut e = StreamEnd {
             stream_id: p.stream_id(),
             final_segment: p.last_segment,
-            timestamp_us: self.now.as_micros(),
+            timestamp_us: self.wall_us(),
             signature: bs_wire::SignatureBytes::ZERO,
         };
         e.signature = self.identity.sign(&e.signable_bytes());
@@ -3617,6 +3670,11 @@ impl Node {
                 c.last_tx = not_before.unwrap_or(self.now).max(c.last_tx);
             }
         }
+        let frame = if channel == Channel::Udp {
+            self.cookie_outgoing(to, frame)
+        } else {
+            frame
+        };
         self.out.push_back(Output::Send {
             to,
             channel,

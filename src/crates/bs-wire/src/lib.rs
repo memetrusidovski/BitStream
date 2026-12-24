@@ -32,7 +32,7 @@ pub mod validation;
 
 pub use codec::{Decode, Encode};
 pub use error::WireError;
-pub use frame::Frame;
+pub use frame::{Cookie, CookieEcho, Frame};
 pub use frame_type::{FrameType, Transport};
 pub use header::{FrameHeader, PROTOCOL_VERSION};
 pub use records::{PeerRecord, SlicingMode, StreamRecord, TreeMappingEntry};

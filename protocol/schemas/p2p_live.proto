@@ -123,12 +123,21 @@ message Join {                   // 0x03, App D §D.4.2 — HyParView join, UDP 
   NodeClass node_class = 3;
 }
 
+message Cookie {                 // 0x23, App D §D.4.21
+  bytes cookie = 1;              // 8 B
+}
+
+message CookieEcho {             // 0x24, App D §D.4.21
+  bytes cookie = 1;              // 8 B
+  bytes inner_frame = 2;         // one whole plain UDP frame
+}
+
 message FindNodeRequest {        // 0x0C / 0x0D, App D §D.4.6
   SKademliaIdentity identity = 1;
   bytes target_key = 2;          // 32 B
 }
 
-message FindNodeResponse {
+message FindNodeResponse {       // 0x25 / 0x26, App D §D.4.6
   bytes guardian_node_id = 1;
   uint32 result_kind = 2;        // 0 = closer nodes, 1 = value
   repeated PeerRecord nodes = 3;

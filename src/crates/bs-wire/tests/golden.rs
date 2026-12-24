@@ -723,6 +723,22 @@ fn fixtures() -> Vec<(&'static str, &'static str, Frame)> {
                 bind_flags: 0,
             }),
         ),
+        (
+            "cookie",
+            "App D §D.4.21",
+            Frame::Cookie(Cookie([0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7])),
+        ),
+        (
+            "cookie_echo_ping",
+            "App D §D.4.21",
+            Frame::CookieEcho(CookieEcho {
+                cookie: Cookie([0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7]),
+                inner: Box::new(Frame::Ping(Ping {
+                    validation: vb(0x10),
+                    stream_id: sid,
+                })),
+            }),
+        ),
     ]
 }
 

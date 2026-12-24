@@ -862,7 +862,7 @@ impl Node {
         }
         let sid = self.stream_id();
         let port = self.cfg.addr.port();
-        let ts = self.now.as_micros();
+        let ts = self.wall_us();
         let msg = RegisterPeer::signable_bytes(
             &sid,
             &rec.node_id,
@@ -946,11 +946,12 @@ impl Node {
             0
         };
         let (n, r, now) = (self.swarm_size, self.relay_count, self.now);
+        let unix_s = self.wall_us() / 1_000_000;
         let Some(p) = self.publisher.as_mut() else {
             return;
         };
         p.sample_log2 = want;
-        let rec = p.stream_record(n, r, now);
+        let rec = p.stream_record(n, r, unix_s);
         self.dht.store.set_record(rec.clone(), now);
         let exclude = BTreeSet::from([self.node_id()]);
         let ks = self.k_s();

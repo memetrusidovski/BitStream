@@ -387,25 +387,14 @@ impl Decode for FindResponse {
     }
 }
 
-/// Either direction of FIND_NODE / FIND_VALUE, decoded by shape: a request is
-/// always exactly [`FindRequest::LEN`] bytes.
+/// Either direction of FIND_NODE / FIND_VALUE. The frame code names the
+/// direction: a response travels as FIND_NODE_RESPONSE or FIND_VALUE_RESPONSE.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindFrame {
     /// Request.
     Request(FindRequest),
     /// Response.
     Response(FindResponse),
-}
-
-impl FindFrame {
-    /// Decode from a complete payload.
-    pub fn from_payload(p: &[u8]) -> Result<Self> {
-        if p.len() == FindRequest::LEN {
-            Ok(FindFrame::Request(FindRequest::from_slice_exact(p)?))
-        } else {
-            Ok(FindFrame::Response(FindResponse::from_slice_exact(p)?))
-        }
-    }
 }
 
 impl Encode for FindFrame {

@@ -65,6 +65,10 @@ An earlier version rejected any manifest whose timestamp differed from local tim
 
 The signed timestamp remains in the frame for coarse staleness estimates (Ch4 §4.3.1's anchor table) and for audit, not for admission.
 
+## Replay Across Runs
+
+A publisher key outlives one run, so frames signed in an earlier run verify in a later one. The sequence window rejects them because segment numbers do not restart between runs (Appendix D §D.4.8). The Stream Record follows the same rule. Its `manifest_version` is at least the Unix time in seconds when the publisher signed it. A guardian that holds the record of a dead run therefore accepts the first record of the next run. Both rules read the clock of the publisher only.
+
 ## The Verdicts Are Not Interchangeable
 
 `DUPLICATE` and `OUT_OF_WINDOW` return the same *action* as `FORGED` — the frame is not used — but they must **never** produce the same *consequence*. Every peer receives every manifest from up to $M$ parents; if a repeat were treated as a forgery and the delivering peer banned under §7.1.1, every parent would be banned within one segment. Only `FORGED` — a signature that fails against the pinned key — is a verification failure and penalised. `EQUIVOCATION` indicts the source, not the relay, and is logged.

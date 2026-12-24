@@ -1114,13 +1114,35 @@ fn guardian_expires_stale_stream_record() {
     let store = |guardian: &mut Node, rec: StreamRecord, now: Instant| -> bool {
         let body = bs_wire::Encode::to_vec(&rec);
         let vb = publisher.validation_block(FrameType::STORE_RECORD, nonce, now.as_micros(), &body);
+        let request = Frame::StoreRecord(StoreRecord {
+            validation: vb,
+            record: Box::new(rec),
+        });
+        // The guardian serves a plain-UDP request only with its cookie.
         guardian.handle(
             Input::Frame {
                 from: p,
                 channel: Channel::Udp,
-                frame: Frame::StoreRecord(StoreRecord {
-                    validation: vb,
-                    record: Box::new(rec),
+                frame: request.clone(),
+            },
+            now,
+        );
+        let cookie = std::iter::from_fn(|| guardian.poll_output())
+            .find_map(|o| match o {
+                Output::Send {
+                    frame: Frame::Cookie(c),
+                    ..
+                } => Some(c),
+                _ => None,
+            })
+            .expect("guardian sends a cookie");
+        guardian.handle(
+            Input::Frame {
+                from: p,
+                channel: Channel::Udp,
+                frame: Frame::CookieEcho(bs_wire::CookieEcho {
+                    cookie,
+                    inner: Box::new(request),
                 }),
             },
             now,
@@ -1139,16 +1161,16 @@ fn guardian_expires_stale_stream_record() {
     };
 
     let mut run1 = Publisher::new(publisher.clone(), Ladder::reference(), 3).unwrap();
-    let mut v5 = run1.stream_record(1, 0, now);
+    let mut v5 = run1.stream_record(1, 0, 0);
     for _ in 0..4 {
-        v5 = run1.stream_record(1, 0, now);
+        v5 = run1.stream_record(1, 0, 0);
     }
     assert_eq!(v5.manifest_version, 5);
     assert!(store(&mut guardian, v5, now), "first record accepted");
 
-    // The publisher restarts: a fresh Publisher numbers its records from 1 again.
+    // The publisher restarts with a clock that went back: the records number from 1 again.
     let mut run2 = Publisher::new(publisher.clone(), Ladder::reference(), 3).unwrap();
-    let v1 = run2.stream_record(1, 0, now);
+    let v1 = run2.stream_record(1, 0, 0);
     assert_eq!(v1.manifest_version, 1);
     now += secs(1.0);
     assert!(
@@ -1159,6 +1181,15 @@ fn guardian_expires_stale_stream_record() {
     assert!(
         store(&mut guardian, v1, now),
         "record accepted once the dead run's record expired"
+    );
+
+    // A restart with a clock that moved on outranks the held record at once.
+    let mut run3 = Publisher::new(publisher.clone(), Ladder::reference(), 3).unwrap();
+    let later = run3.stream_record(1, 0, 1_000);
+    assert_eq!(later.manifest_version, 1_000);
+    assert!(
+        store(&mut guardian, later, now),
+        "record of a later run accepted while the held record is fresh"
     );
 }
 
@@ -1224,8 +1255,11 @@ fn viewer_rebootstraps_when_every_contact_dies() {
                 ..
             } = o
             {
-                if let Frame::FindNode(FindFrame::Request(r)) = &frame {
-                    if to == s && r.target == me {
+                // The first lookup goes out twice: bare, then with the cookie of the
+                // seed. Only the copy with the cookie counts.
+                let echoed = matches!(frame, Frame::CookieEcho(_));
+                if let Frame::FindNode(FindFrame::Request(r)) = frame.request() {
+                    if echoed && to == s && r.target == me {
                         self_lookup = true;
                     }
                 }
@@ -1369,7 +1403,7 @@ fn nated_viewer_pings_seed_before_first_find_node() {
                     frame,
                     ..
                 } if to == s => {
-                    if frame.frame_type() == FrameType::FIND_NODE {
+                    if frame.request().frame_type() == FrameType::FIND_NODE {
                         first_find.get_or_insert(now);
                     }
                     to_seed.push(frame);
@@ -1620,7 +1654,7 @@ fn detecting_viewer_repeats_the_seed_ping_after_a_lost_pong() {
                 if to != s {
                     continue;
                 }
-                match &frame {
+                match frame.request() {
                     Frame::Ping(_) => {
                         pings += 1;
                         if pings == 2 {

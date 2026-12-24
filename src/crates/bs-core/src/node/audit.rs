@@ -232,7 +232,7 @@ impl Node {
             first,
             second,
             signers,
-            timestamp_us: self.now.as_micros(),
+            timestamp_us: self.wall_us(),
             signature: bs_wire::SignatureBytes::ZERO,
         };
         acc.signature = self.identity.sign(&acc.signable_bytes());
@@ -385,7 +385,7 @@ impl Node {
             return;
         };
         for acc in g.accusations {
-            if now.as_micros().abs_diff(acc.timestamp_us) > self.params.tau_accuse.as_micros() {
+            if self.wall_us().abs_diff(acc.timestamp_us) > self.params.tau_accuse.as_micros() {
                 self.audit.accusations_dropped += 1;
                 continue;
             }
@@ -629,7 +629,7 @@ impl Node {
             stream_key: self.k_s_hash(),
             uploader,
             downloader: self.node_id(),
-            timestamp_us: self.now.as_micros(),
+            timestamp_us: self.wall_us(),
             signature: bs_wire::SignatureBytes::ZERO,
         };
         pou.signature = self.identity.sign(&pou.signable_bytes());

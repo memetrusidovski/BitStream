@@ -108,6 +108,14 @@ frame_types! {
     CHOKE_STATE = 0x21 => QuicStream,
     /// Evidence-carrying accusations.
     REPUTATION_AUDIT_GOSSIP = 0x22 => QuicStream,
+    /// Address cookie a responder issues before it serves a request.
+    COOKIE = 0x23 => PreSessionUdp,
+    /// A request together with the cookie its sender holds.
+    COOKIE_ECHO = 0x24 => PreSessionUdp,
+    /// Answer to FIND_NODE.
+    FIND_NODE_RESPONSE = 0x25 => PreSessionUdp,
+    /// Answer to FIND_VALUE.
+    FIND_VALUE_RESPONSE = 0x26 => PreSessionUdp,
     /// Emergent relay proposal.
     RELAY_PROPOSAL = 0x30 => QuicStream,
     /// Emergent relay bind.
@@ -118,6 +126,7 @@ impl FrameType {
     /// Whether frames of this type carry the 152-byte validation block after the header.
     pub fn carries_validation_block(self) -> bool {
         self.transport() == Transport::PreSessionUdp
+            && !matches!(self, FrameType::COOKIE | FrameType::COOKIE_ECHO)
     }
 }
 

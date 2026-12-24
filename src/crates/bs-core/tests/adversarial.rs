@@ -19,8 +19,9 @@ use bs_media::{Ladder, SyntheticSource};
 use bs_wire::consts::{K_BLOCK, SYMBOL_SIZE};
 use bs_wire::frames::*;
 use bs_wire::{
-    BlockIndex, DisconnectReason, Encode, Frame, FrameType, Hash, NodeClass, NodeId, PeerFlags,
-    PeerRecord, Reachability, SegmentSeq, StreamId, TreeId, TreeSet, ValidationBlock, WireAddr,
+    BlockIndex, Cookie, CookieEcho, DisconnectReason, Encode, Frame, FrameType, Hash, NodeClass,
+    NodeId, PeerFlags, PeerRecord, Reachability, SegmentSeq, StreamId, TreeId, TreeSet,
+    ValidationBlock, WireAddr,
 };
 use bytes::Bytes;
 use common::*;
@@ -203,7 +204,8 @@ fn publisher_role() -> Role {
 }
 
 /// Feed one frame from plain UDP and return what the node puts out.
-fn feed_udp(node: &mut Node, from: SocketAddr, frame: Frame, now: Instant) -> Vec<Output> {
+/// Feed one plain-UDP frame with a forged source address: the sender sees no answer.
+fn feed_udp_blind(node: &mut Node, from: SocketAddr, frame: Frame, now: Instant) -> Vec<Output> {
     node.handle(
         Input::Frame {
             from,
@@ -213,6 +215,27 @@ fn feed_udp(node: &mut Node, from: SocketAddr, frame: Frame, now: Instant) -> Ve
         now,
     );
     drain(node)
+}
+
+/// Feed one plain-UDP frame from a sender that receives at `from`.
+///
+/// WHY: A hostile peer at its own address gets the cookie that the node sends, and
+///      repeats the request with the cookie. The tests must reach past the cookie.
+fn feed_udp(node: &mut Node, from: SocketAddr, frame: Frame, now: Instant) -> Vec<Output> {
+    let outs = feed_udp_blind(node, from, frame.clone(), now);
+    let cookie = match outs.as_slice() {
+        [Output::Send {
+            to,
+            frame: Frame::Cookie(c),
+            ..
+        }] if *to == from => *c,
+        _ => return outs,
+    };
+    let echo = Frame::CookieEcho(CookieEcho {
+        cookie,
+        inner: Box::new(frame),
+    });
+    feed_udp_blind(node, from, echo, now)
 }
 
 fn drain(node: &mut Node) -> Vec<Output> {
@@ -534,7 +557,6 @@ fn stream_end_from_a_session_peer_that_is_no_parent_is_ignored() {
 
 /// A4: a parent replays the STREAM_END of an earlier run while the stream is live.
 #[test]
-#[ignore = "open: STREAM_END carries no freshness check, so the end of an earlier run ends the live one"]
 fn stream_end_of_an_old_run_is_ignored() {
     let mut h = Harness::new();
     let (p, r, l) = chain_topology(&mut h);
@@ -720,7 +742,8 @@ fn get_peers_response_from_an_unasked_address_is_ignored() {
                     frame,
                     ..
                 } if to == s => {
-                    let asks = matches!(frame, Frame::GetPeers(GetPeersFrame::Request(_)));
+                    let asks =
+                        matches!(frame.request(), Frame::GetPeers(GetPeersFrame::Request(_)));
                     if asks && !injected {
                         injected = true;
                         let r = GetPeersResponse {
@@ -887,7 +910,7 @@ fn probes_toward_shuffled_record(source_ingress: bool) -> usize {
     viewer.handle(
         Input::Cmd(Command::Discovered {
             records: Vec::new(),
-            stream_record: Some(run.stream_record(1, 0, now)),
+            stream_record: Some(run.stream_record(1, 0, 0)),
         }),
         now,
     );
@@ -1256,7 +1279,7 @@ fn populated_guardian(params: &Params) -> (Node, Instant) {
 
 /// Bytes the node sends to `from` in answer to one request from that address.
 fn answer_bytes(node: &mut Node, from: SocketAddr, request: Frame, now: Instant) -> usize {
-    feed_udp(node, from, request, now)
+    feed_udp_blind(node, from, request, now)
         .iter()
         .map(|o| match o {
             Output::Send { to, frame, .. } if *to == from => wire_len(frame),
@@ -1267,7 +1290,6 @@ fn answer_bytes(node: &mut Node, from: SocketAddr, request: Frame, now: Instant)
 
 /// C: a FIND_NODE whose source address is forged to a third party.
 #[test]
-#[ignore = "open: a FIND_NODE answer to an unverified source address is several times the request"]
 fn find_node_answer_is_no_larger_than_the_request() {
     let params = Params::for_simulation();
     let (mut node, now) = populated_guardian(&params);
@@ -1285,7 +1307,7 @@ fn find_node_answer_is_no_larger_than_the_request() {
     }));
     let bytes_in = wire_len(&request);
     let bytes_out = answer_bytes(&mut node, victim(), request, now);
-    assert!(bytes_out > 0, "node serves FIND_NODE");
+    assert!(bytes_out > 0, "node answers FIND_NODE");
     assert!(
         bytes_out <= bytes_in,
         "{bytes_out} bytes out for {bytes_in} bytes in"
@@ -1294,7 +1316,6 @@ fn find_node_answer_is_no_larger_than_the_request() {
 
 /// C: a GET_PEERS whose source address is forged to a third party.
 #[test]
-#[ignore = "open: a GET_PEERS answer to an unverified source address is several times the request"]
 fn get_peers_answer_is_no_larger_than_the_request() {
     let params = Params::for_simulation();
     let (mut node, now) = populated_guardian(&params);
@@ -1302,9 +1323,69 @@ fn get_peers_answer_is_no_larger_than_the_request() {
     let request = get_peers_request(&attacker, victim(), node.stream_id(), &params);
     let bytes_in = wire_len(&request);
     let bytes_out = answer_bytes(&mut node, victim(), request, now);
-    assert!(bytes_out > 0, "node serves GET_PEERS");
+    assert!(bytes_out > 0, "node answers GET_PEERS");
     assert!(
         bytes_out <= bytes_in,
         "{bytes_out} bytes out for {bytes_in} bytes in"
     );
+}
+
+/// C: a sender that receives at its address gets the whole answer with the cookie.
+#[test]
+fn get_peers_with_the_cookie_is_served() {
+    let params = Params::for_simulation();
+    let (mut node, now) = populated_guardian(&params);
+    let asker = hostile_identity(0, &params);
+    let request = get_peers_request(&asker, stranger(), node.stream_id(), &params);
+    let served = feed_udp(&mut node, stranger(), request, now)
+        .iter()
+        .any(|o| {
+            matches!(
+                o,
+                Output::Send {
+                    frame: Frame::GetPeers(GetPeersFrame::Response(_)),
+                    ..
+                }
+            )
+        });
+    assert!(served, "GET_PEERS with the cookie draws the answer");
+}
+
+/// C: the cookie of one address does not serve a request from another address.
+#[test]
+fn cookie_of_another_address_is_refused() {
+    let params = Params::for_simulation();
+    let (mut node, now) = populated_guardian(&params);
+    let attacker = hostile_identity(0, &params);
+    let own = get_peers_request(&attacker, stranger(), node.stream_id(), &params);
+    let cookie = feed_udp_blind(&mut node, stranger(), own, now)
+        .into_iter()
+        .find_map(|o| match o {
+            Output::Send {
+                frame: Frame::Cookie(c),
+                ..
+            } => Some(c),
+            _ => None,
+        })
+        .expect("node sends a cookie");
+    let forged = get_peers_request(&attacker, victim(), node.stream_id(), &params);
+    let bytes_in = wire_len(&forged);
+    let echo = Frame::CookieEcho(CookieEcho {
+        cookie,
+        inner: Box::new(forged),
+    });
+    let bytes_out = answer_bytes(&mut node, victim(), echo, now);
+    assert!(
+        bytes_out <= bytes_in,
+        "{bytes_out} bytes out for {bytes_in} bytes in"
+    );
+}
+
+/// C: a COOKIE from a peer this node sent nothing to does not draw a frame.
+#[test]
+fn unasked_cookie_draws_nothing() {
+    let params = Params::for_simulation();
+    let (mut node, now) = populated_guardian(&params);
+    let outs = feed_udp_blind(&mut node, stranger(), Frame::Cookie(Cookie([7; 8])), now);
+    assert!(outs.is_empty(), "outputs after an unasked COOKIE: {outs:?}");
 }

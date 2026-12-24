@@ -130,4 +130,6 @@ STREAM_END Frame (Type 0x04):
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 
+**A peer accepts `STREAM_END` only from a parent, and only if it ends at or after the live edge.** The frame is signed once and stays valid, so a peer that kept the `STREAM_END` of an earlier run can send it again. Segment numbers do not restart between runs (Appendix D §D.4.8), so the `Final Segment Sequence Number` of an earlier run is below every segment of the current one. A peer drops a `STREAM_END` whose final segment is below the highest segment it has a verified manifest for, or below the `live_edge_segment` of a verified Stream Record.
+
 If the broadcaster disconnects abruptly without sending `STREAM_END`, peers will exhaust their per-tree repair attempts across all $M$ slices. Once every parent is lost, the node falls to `DISCOVERY`; if no DHT re-query returns records (the stream's DHT entries expire after $\tau_{\text{ttl}} = 180\text{ s}$), it transitions to `TERMINATED`.

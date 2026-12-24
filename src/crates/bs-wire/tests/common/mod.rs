@@ -809,9 +809,28 @@ fn membership_and_incentive() -> BoxedStrategy<Frame> {
     .boxed()
 }
 
-/// Any frame the codec can carry. Each of the five groups has equal weight.
+/// COOKIE, and COOKIE_ECHO around a plain-UDP frame.
+fn cookies() -> BoxedStrategy<Frame> {
+    let plain = prop_oneof![pre_session(), discovery()]
+        .prop_filter("the inner frame travels on plain UDP", |f| {
+            f.frame_type().transport() == Transport::PreSessionUdp
+        });
+    prop_oneof![
+        any::<[u8; 8]>().prop_map(|c| Frame::Cookie(Cookie(c))),
+        (any::<[u8; 8]>(), plain).prop_map(|(c, inner)| {
+            Frame::CookieEcho(CookieEcho {
+                cookie: Cookie(c),
+                inner: Box::new(inner),
+            })
+        }),
+    ]
+    .boxed()
+}
+
+/// Any frame the codec can carry. Each of the six groups has equal weight.
 pub fn arb_frame() -> BoxedStrategy<Frame> {
     prop_oneof![
+        cookies(),
         pre_session(),
         control(),
         media(),

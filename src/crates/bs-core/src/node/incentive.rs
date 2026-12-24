@@ -455,7 +455,7 @@ impl Node {
             stream_key: self.k_s_hash(),
             uploader,
             downloader: self.node_id(),
-            timestamp_us: self.now.as_micros(),
+            timestamp_us: self.wall_us(),
             signature: bs_wire::SignatureBytes::ZERO,
         };
         pou.signature = self.identity.sign(&pou.signable_bytes());

@@ -25,7 +25,7 @@ def decode(v):
 
 
 def test_every_vector_decodes(vectors):
-    assert len(vectors) == 39
+    assert len(vectors) == 41
     for v in vectors.values():
         decode(v)
 
@@ -344,7 +344,7 @@ def test_find_node_response(vectors):
 
 def test_find_value_response(vectors):
     h, b = decode(vectors["find_value_response"])
-    assert h.frame_type == 0x0D
+    assert h.frame_type == 0x26
     assert b["result_kind"] == "value"
     sr = b["stream_record"]
     assert sr["publisher_pubkey"] == b"\x88" * 32
@@ -401,3 +401,16 @@ def test_audit_gossip(vectors):
     assert a["timestamp_us"] == 1_700_000_000_600_000
     assert len(a["signers"]) == 2 and a["signers"][1][1] == 0x0202020202020202
 
+
+def test_cookie(vectors):
+    h, b = decode(vectors["cookie"])
+    assert h.frame_type == 0x23
+    assert b["cookie"] == bytes(range(0xC0, 0xC8))
+
+
+def test_cookie_echo(vectors):
+    h, b = decode(vectors["cookie_echo_ping"])
+    assert h.frame_type == 0x24
+    assert b["cookie"] == bytes(range(0xC0, 0xC8))
+    assert b["inner_type"] == 0x01
+    vb_check(b["inner"]["validation"], 0x10)

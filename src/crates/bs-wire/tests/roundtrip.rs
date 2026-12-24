@@ -408,11 +408,11 @@ fn registry_codes_are_exhaustive() {
     for ft in FrameType::ALL {
         assert_eq!(FrameType::from_code(*ft as u8), Some(*ft));
     }
-    assert_eq!(FrameType::ALL.len(), 36, "Appendix D §D.3 lists 36 frames");
-    let bad = [PROTOCOL_VERSION, 0x23, 0, 0];
+    assert_eq!(FrameType::ALL.len(), 40, "Appendix D §D.3 lists 40 frames");
+    let bad = [PROTOCOL_VERSION, 0x27, 0, 0];
     assert!(matches!(
         FrameHeader::from_slice_exact(&bad),
-        Err(WireError::UnknownFrameType(0x23))
+        Err(WireError::UnknownFrameType(0x27))
     ));
 }
 

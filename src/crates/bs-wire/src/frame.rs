@@ -8,6 +8,68 @@ use crate::frame_type::FrameType;
 use crate::frames::*;
 use crate::header::FrameHeader;
 
+/// COOKIE (0x23): `[Cookie 8]`. Proves that the holder receives at its source address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Cookie(pub [u8; 8]);
+
+impl Cookie {
+    /// Encoded length, bytes.
+    pub const LEN: usize = 8;
+
+    fn from_slice(p: &[u8]) -> Result<Self> {
+        let bytes: [u8; 8] = p.try_into().map_err(|_| WireError::InvalidField {
+            field: "Cookie",
+            value: p.len() as u64,
+        })?;
+        Ok(Cookie(bytes))
+    }
+}
+
+/// COOKIE_ECHO (0x24): `[Cookie 8][Frame]`. The inner frame is a whole plain-UDP
+/// frame with its own header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieEcho {
+    /// The cookie the receiver issued to the sender.
+    pub cookie: Cookie,
+    /// The request.
+    pub inner: Box<Frame>,
+}
+
+impl CookieEcho {
+    fn from_slice(p: &[u8]) -> Result<Self> {
+        if p.len() < Cookie::LEN {
+            return Err(WireError::Truncated {
+                needed: Cookie::LEN - p.len(),
+                context: "CookieEcho.cookie",
+            });
+        }
+        let (cookie, rest) = p.split_at(Cookie::LEN);
+        let mut cur = rest;
+        let header = FrameHeader::decode(&mut cur)?;
+        let ty = header.frame_type;
+        // RULE: One level only. The decoder must not recurse on remote input.
+        if ty.transport() != crate::frame_type::Transport::PreSessionUdp
+            || matches!(ty, FrameType::COOKIE | FrameType::COOKIE_ECHO)
+        {
+            return Err(WireError::InvalidField {
+                field: "CookieEcho.inner",
+                value: ty as u64,
+            });
+        }
+        if cur.len() != header.payload_len as usize {
+            return Err(WireError::InvalidField {
+                field: "CookieEcho.inner",
+                value: cur.len() as u64,
+            });
+        }
+        let inner = Frame::decode_payload(ty, Bytes::copy_from_slice(cur))?;
+        Ok(CookieEcho {
+            cookie: Cookie::from_slice(cookie)?,
+            inner: Box::new(inner),
+        })
+    }
+}
+
 /// A complete frame. Typed variants exist for every layout this crate
 /// implements; everything else is carried as [`Frame::Raw`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +110,8 @@ pub enum Frame {
     ForwardJoin(ForwardJoin),
     Shuffle(Shuffle),
     GossipExchange(GossipExchange),
+    Cookie(Cookie),
+    CookieEcho(CookieEcho),
     /// A registered frame type whose layout is not yet implemented.
     Raw {
         /// Frame type.
@@ -58,6 +122,14 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// The request inside a COOKIE_ECHO, or the frame itself.
+    pub fn request(&self) -> &Frame {
+        match self {
+            Frame::CookieEcho(e) => &e.inner,
+            f => f,
+        }
+    }
+
     /// The frame type code.
     pub fn frame_type(&self) -> FrameType {
         match self {
@@ -81,8 +153,12 @@ impl Frame {
             Frame::BlockTransmission(_) => FrameType::BLOCK_TRANSMISSION,
             Frame::RegisterPeer(_) => FrameType::REGISTER_PEER,
             Frame::GetPeers(_) => FrameType::GET_PEERS,
-            Frame::FindNode(_) => FrameType::FIND_NODE,
-            Frame::FindValue(_) => FrameType::FIND_VALUE,
+            Frame::FindNode(FindFrame::Request(_)) => FrameType::FIND_NODE,
+            Frame::FindNode(FindFrame::Response(_)) => FrameType::FIND_NODE_RESPONSE,
+            Frame::FindValue(FindFrame::Request(_)) => FrameType::FIND_VALUE,
+            Frame::FindValue(FindFrame::Response(_)) => FrameType::FIND_VALUE_RESPONSE,
+            Frame::Cookie(_) => FrameType::COOKIE,
+            Frame::CookieEcho(_) => FrameType::COOKIE_ECHO,
             Frame::StoreRecord(_) => FrameType::STORE_RECORD,
             Frame::StoreRecordAck(_) => FrameType::STORE_RECORD_ACK,
             Frame::ProofOfUpload(_) => FrameType::PROOF_OF_UPLOAD,
@@ -137,6 +213,8 @@ impl Frame {
             Frame::ForwardJoin(f) => f.encoded_len(),
             Frame::Shuffle(f) => f.encoded_len(),
             Frame::GossipExchange(f) => f.encoded_len(),
+            Frame::Cookie(_) => Cookie::LEN,
+            Frame::CookieEcho(f) => Cookie::LEN + FrameHeader::LEN + f.inner.payload_len(),
             Frame::Raw { payload, .. } => payload.len(),
         }
     }
@@ -182,6 +260,15 @@ impl Frame {
             Frame::ForwardJoin(f) => f.encode(buf),
             Frame::Shuffle(f) => f.encode(buf),
             Frame::GossipExchange(f) => f.encode(buf),
+            Frame::Cookie(f) => buf.put_slice(&f.0),
+            Frame::CookieEcho(f) => {
+                buf.put_slice(&f.cookie.0);
+                // The header of the inner frame fits: the outer header did.
+                if let Ok(h) = f.inner.header() {
+                    h.encode(buf);
+                }
+                f.inner.encode_payload(buf);
+            }
             Frame::Raw { payload, .. } => buf.put_slice(payload),
         }
     }
@@ -247,8 +334,20 @@ impl Frame {
             }
             FrameType::REGISTER_PEER => Frame::RegisterPeer(RegisterPeer::from_slice_exact(p)?),
             FrameType::GET_PEERS => Frame::GetPeers(GetPeersFrame::from_payload(p)?),
-            FrameType::FIND_NODE => Frame::FindNode(FindFrame::from_payload(p)?),
-            FrameType::FIND_VALUE => Frame::FindValue(FindFrame::from_payload(p)?),
+            FrameType::FIND_NODE => {
+                Frame::FindNode(FindFrame::Request(FindRequest::from_slice_exact(p)?))
+            }
+            FrameType::FIND_VALUE => {
+                Frame::FindValue(FindFrame::Request(FindRequest::from_slice_exact(p)?))
+            }
+            FrameType::FIND_NODE_RESPONSE => {
+                Frame::FindNode(FindFrame::Response(FindResponse::from_slice_exact(p)?))
+            }
+            FrameType::FIND_VALUE_RESPONSE => {
+                Frame::FindValue(FindFrame::Response(FindResponse::from_slice_exact(p)?))
+            }
+            FrameType::COOKIE => Frame::Cookie(Cookie::from_slice(p)?),
+            FrameType::COOKIE_ECHO => Frame::CookieEcho(CookieEcho::from_slice(p)?),
             FrameType::STORE_RECORD => Frame::StoreRecord(StoreRecord::from_slice_exact(p)?),
             FrameType::STORE_RECORD_ACK => {
                 Frame::StoreRecordAck(StoreRecordAck::from_slice_exact(p)?)

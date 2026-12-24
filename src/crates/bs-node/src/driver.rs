@@ -242,7 +242,7 @@ pub struct RunReport {
     pub steady_played: u64,
     /// Time to first ok chunk.
     pub first_chunk_s: Option<f64>,
-    /// First segment delivered fully.
+    /// First segment delivered fully. For a publisher, the first segment published.
     pub first_segment: Option<u32>,
     /// Bytes written to the output.
     pub bytes_out: u64,
@@ -613,6 +613,8 @@ struct Driver {
     /// Peers with an outbound connect in flight.
     dialing: std::collections::HashSet<SocketAddr>,
     epoch: tokio::time::Instant,
+    /// Unix time at `epoch`, microseconds.
+    unix_epoch_us: u64,
     source: Option<Box<dyn Source + Send>>,
     source_hash: Option<bs_wire::Hash>,
     sink: Sink,
@@ -707,6 +709,12 @@ impl Driver {
         player: Option<PlayerHandles>,
     ) -> anyhow::Result<Self> {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let unix_epoch_us = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_micros() as u64)
+            .unwrap_or(0);
+        let mut node = node;
+        node.set_wall_offset(unix_epoch_us);
         let difficulty = Difficulty {
             c1: cfg.params.c1,
             c2_min: cfg.params.c2_min,
@@ -775,6 +783,7 @@ impl Driver {
             conns: HashMap::new(),
             dialing: std::collections::HashSet::new(),
             epoch: tokio::time::Instant::now(),
+            unix_epoch_us,
             source,
             source_hash,
             sink,
@@ -916,7 +925,8 @@ impl Driver {
                 }
                 c = async { self.live_rx.as_mut().unwrap().recv().await }, if is_pub && live && !self.ended => {
                     match c {
-                        Some(c) => {
+                        Some(mut c) => {
+                            self.rebase(&mut c);
                             self.chunks_published += 1;
                             self.note_published(&c);
                             self.feed(Input::Cmd(Command::PublishChunk(c)));
@@ -1215,8 +1225,19 @@ impl Driver {
         }
     }
 
+    /// Move a chunk of the source onto the clock of the stream.
+    ///
+    /// RULE: Segment numbers must not restart between runs of one stream key. A
+    ///       viewer tells the frames of an earlier run by their lower numbers.
+    fn rebase(&self, c: &mut LayeredChunk) {
+        let unix_s = u32::try_from(self.unix_epoch_us / 1_000_000).unwrap_or(u32::MAX);
+        c.segment.0 = c.segment.0.saturating_add(unix_s);
+        c.timestamp_us = c.timestamp_us.saturating_add(self.unix_epoch_us);
+    }
+
     /// Publisher-side integrity bookkeeping for a chunk about to be published.
     fn note_published(&mut self, c: &LayeredChunk) {
+        self.sink.first_segment.get_or_insert(c.segment.0);
         if self.descriptor_version == 0 {
             let d = self.build_descriptor(c);
             self.descriptor_version = d.version;
@@ -1234,7 +1255,8 @@ impl Driver {
     fn publish_tick(&mut self) {
         let chunk = self.source.as_mut().and_then(|s| s.next_chunk());
         match chunk {
-            Some(c) => {
+            Some(mut c) => {
+                self.rebase(&mut c);
                 self.chunks_published += 1;
                 self.note_published(&c);
                 self.feed(Input::Cmd(Command::PublishChunk(c)));

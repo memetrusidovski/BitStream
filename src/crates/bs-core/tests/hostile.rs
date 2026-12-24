@@ -255,6 +255,7 @@ fn flood(
         sessions_elsewhere: 0,
     };
     let mut sends = 0usize;
+    let mut cookies = std::collections::BTreeMap::new();
     for _ in 0..FRAMES {
         let (mut frame, channel, mode, pick) = strategy.new_tree(&mut runner).unwrap().current();
         let from = &sources[pick.index(sources.len())];
@@ -265,6 +266,21 @@ fn flood(
         let signed = mode >= 2 && validation_mut(&mut frame).is_some();
         if signed {
             sign(&mut frame, &from.id, from.nonce, now);
+        }
+        // WHY: A hostile peer at its own address receives the cookie of the node and
+        //      sends the cookie back. The flood must reach the code behind the cookie.
+        let plain = frame.frame_type().transport() == bs_wire::Transport::PreSessionUdp;
+        let wrapped = matches!(frame, Frame::Cookie(_) | Frame::CookieEcho(_));
+        if let (true, true, false, Some(c)) = (
+            mode >= 2,
+            plain && channel == Channel::Udp,
+            wrapped,
+            cookies.get(&from.addr),
+        ) {
+            frame = Frame::CookieEcho(bs_wire::CookieEcho {
+                cookie: *c,
+                inner: Box::new(frame),
+            });
         }
         now = now.checked_add(Duration::from_millis(1)).unwrap();
         // WHY: A clone shares the payload buffers with the original, so the bytes a
@@ -285,7 +301,12 @@ fn flood(
         );
         while let Some(o) = n.poll_output() {
             match o {
-                Output::Send { .. } => sends += 1,
+                Output::Send { to, frame, .. } => {
+                    sends += 1;
+                    if let Frame::Cookie(c) = frame {
+                        cookies.insert(to, c);
+                    }
+                }
                 Output::OpenSession(to) if sources.iter().all(|s| s.addr != to) => {
                     out.sessions_elsewhere += 1
                 }

@@ -27,6 +27,8 @@ FRAME_NAMES = {
     0x1C: "PUNCH_REQUEST", 0x1D: "MANIFEST_REQUEST", 0x1E: "DRAIN_NOTICE",
     0x1F: "STREAM_DESCRIPTOR",
     0x20: "PROOF_OF_UPLOAD", 0x21: "CHOKE_STATE", 0x22: "REPUTATION_AUDIT_GOSSIP",
+    0x23: "COOKIE", 0x24: "COOKIE_ECHO",
+    0x25: "FIND_NODE_RESPONSE", 0x26: "FIND_VALUE_RESPONSE",
     0x30: "RELAY_PROPOSAL", 0x31: "RELAY_BIND",
 }
 
@@ -529,10 +531,11 @@ def decode_payload(ft: int, payload: bytes) -> dict[str, Any]:
                 sub.done()
             else:
                 out["stream_record"] = None
-    elif name in ("FIND_NODE", "FIND_VALUE"):
+    elif name in ("FIND_NODE", "FIND_VALUE", "FIND_NODE_RESPONSE", "FIND_VALUE_RESPONSE"):
         # App D sec. D.4.6: request [VB 152][Target 32]; response
         # [Responder 32][ResultKind 1][Count 1][PeerRecord x Count | Stream Record]
-        if len(payload) == FIND_REQUEST_LEN:
+        # The frame code names the direction. Length cannot: the two can be equal.
+        if not name.endswith("_RESPONSE"):
             out["direction"] = "request"
             out["validation"] = decode_validation_block(c)
             out["target"] = c.take(32)
@@ -551,6 +554,18 @@ def decode_payload(ft: int, payload: bytes) -> dict[str, Any]:
                 out["stream_record"] = decode_stream_record(c)
             else:
                 raise WireError(f"bad result kind {kind}")
+    elif name == "COOKIE":
+        # App D sec. D.4.21: [Cookie 8]
+        out["cookie"] = c.take(8)
+    elif name == "COOKIE_ECHO":
+        # App D sec. D.4.21: [Cookie 8][Inner Frame: Header + Payload]
+        out["cookie"] = c.take(8)
+        inner = c.take(len(payload) - 8, "inner")
+        header, body = decode_frame(inner)
+        if FRAME_NAMES[header.frame_type] in ("COOKIE", "COOKIE_ECHO"):
+            raise WireError("COOKIE_ECHO around a cookie frame")
+        out["inner_type"] = header.frame_type
+        out["inner"] = body
     elif name == "STORE_RECORD":
         # Ch2 sec. 2.3.3: [VB 152][Stream Record]
         out["validation"] = decode_validation_block(c)

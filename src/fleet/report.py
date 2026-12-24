@@ -97,9 +97,12 @@ def build_verdict(raw: pathlib.Path, psr_max: float, sjl_max_ms: float, seed: in
     # publisher's start delay; that wait is not join latency.
     sjl = [max(0.0, float(v["first_chunk_s"]) - start_delay_s) * 1000.0 for v in viewers if v.get("first_chunk_s") is not None]
     sjl_mean = sum(sjl) / len(sjl) if sjl else float("inf")
-    full = [v for v in viewers if v.get("first_segment") == 1]
+    # Segment numbers follow the clock of the publisher, so the stream starts at the
+    # first segment the publisher reports.
+    stream_start = pubs[0].get("first_segment") if pubs else None
+    full = [v for v in viewers if stream_start is not None and v.get("first_segment") == stream_start]
     # A starved chunk is a hole in the output, so only a viewer that played every chunk
-    # from segment 1 must hash equal to the source. A mismatch there is corruption; a
+    # from the first segment must hash equal to the source. A mismatch there is corruption; a
     # mismatch with starvation is the starvation the PSR gate already scores.
     # A shed layer leaves a chunk playable but shorter, so only chunks played with
     # every layer (`chunks_full`) can match the source byte for byte.

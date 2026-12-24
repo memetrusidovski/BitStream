@@ -6,8 +6,6 @@ use bs_media::{ChunkBuilder, Ladder, LayeredChunk, MediaError, SlicingMatrix};
 use bs_wire::frames::ManifestBody;
 use bs_wire::{Hash, SegmentSeq, SignatureBytes, SlicingMode, StreamRecord, TreeMappingEntry};
 
-use crate::time::Instant;
-
 /// Publisher state.
 pub struct Publisher {
     builder: ChunkBuilder<Identity>,
@@ -74,14 +72,25 @@ impl Publisher {
         self.builder.stream_id()
     }
 
-    /// The signed Stream Record for discovery (Ch2 §2.3.3).
+    /// Sign the Stream Record for discovery (Ch2 §2.3.3).
+    ///
+    /// Args:
+    ///     swarm_size: Publisher-scaled swarm size.
+    ///     relay_count: Publisher-scaled relay count.
+    ///     unix_s: Unix time now, seconds.
+    ///
+    /// Returns:
+    ///     The record, with a version above every earlier record of this key.
     pub fn stream_record(
         &mut self,
         swarm_size: u32,
         relay_count: u32,
-        _now: Instant,
+        unix_s: u64,
     ) -> StreamRecord {
-        self.record_version += 1;
+        // RULE: The version follows the clock, so the records of a new run outrank
+        //       the records of the run before it.
+        let clock = u32::try_from(unix_s).unwrap_or(u32::MAX);
+        self.record_version = self.record_version.saturating_add(1).max(clock);
         let mut r = StreamRecord {
             publisher_pubkey: self.identity.public_key(),
             manifest_version: self.record_version,

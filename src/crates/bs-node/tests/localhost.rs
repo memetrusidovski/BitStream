@@ -101,6 +101,7 @@ async fn publisher_and_two_viewers_stream_a_file_byte_exact() {
     }
 
     let source = std::fs::read(&file).unwrap();
+    let mut firsts = Vec::new();
     for (h, out) in viewers {
         let report = h.done.await.unwrap().unwrap();
         assert_eq!(
@@ -109,14 +110,14 @@ async fn publisher_and_two_viewers_stream_a_file_byte_exact() {
         );
         assert_eq!(report.hash_match, Some(true), "hash mismatch: {report:?}");
         assert_eq!(report.steady_starved, 0, "starvation: {report:?}");
-        assert_eq!(
-            report.first_segment,
-            Some(1),
-            "missed the start: {report:?}"
-        );
+        firsts.push(report.first_segment);
         assert_eq!(std::fs::read(&out).unwrap(), source, "output bytes differ");
     }
     let pub_report = publisher.done.await.unwrap().unwrap();
+    assert!(pub_report.first_segment.is_some());
+    for first in firsts {
+        assert_eq!(first, pub_report.first_segment, "missed the start");
+    }
     assert_eq!(pub_report.chunks_published, 8);
     assert_eq!(pub_report.guardian_peers, Some(3));
 }
