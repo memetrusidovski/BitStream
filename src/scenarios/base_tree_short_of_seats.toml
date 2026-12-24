@@ -1,0 +1,41 @@
+# Ch1 §1.2.1 §1.4. The upload of every relay pays for three seats in a base-layer
+# tree or one seat in the top-layer tree. With this seed 4 of the 23 relays rank
+# tree 1 first, so the base layer has 15 seats for 30 viewers. The relays of the top
+# layer that rank tree 1 second cannot hold two trees. They must leave the top layer
+# for tree 1, or half the viewers never play.
+seed = 8
+duration_s = 100.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 20000
+
+[[viewers]]
+label = "relays"
+count = 23
+class = "relay"
+upload_kbps = { min = 8000.0, max = 8000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 4.0 }
+
+[[viewers]]
+label = "leaves"
+count = 7
+class = "leaf"
+upload_kbps = { min = 8000.0, max = 8000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 4.0 }
+
+[network]
+regions = 1
+loss = 0.0
+
+[kpis]
+psr_max = 0.01
+# The swarm cannot seat the top layer, and a viewer waits for a relay to move to
+# tree 1. Without the move the active fraction is 0.5 on this seed.
+active_fraction_min = 1.0
+sjl_mean_max_s = 13.0
+sjl_p95_max_s = 24.0
+repair_median_max_s = 5.0
+repair_p95_max_s = 12.0

@@ -108,4 +108,6 @@ pub struct JoinStats {
     pub last_probed: usize,
     /// Candidates that answered in the last round.
     pub last_answered: usize,
+    /// Since when every round ended with no free slot among the candidates.
+    pub seatless_since: Option<Instant>,
 }

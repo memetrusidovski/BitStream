@@ -40,6 +40,8 @@ pub struct BalanceState {
     pub(super) granted: Option<TreeId>,
     /// The grant is a coverage grant: the tree had no relay, or too few for the swarm.
     coverage: bool,
+    /// The granted tree replaces the first-ranked tree: the relay cannot hold both.
+    pub(super) swapped: bool,
     /// Since when the second-ranked tree shows too few relays to seat the swarm.
     empty_since: Option<Instant>,
     granted_at: Instant,
@@ -55,6 +57,7 @@ impl Default for BalanceState {
         Self {
             granted: None,
             coverage: false,
+            swapped: false,
             empty_since: None,
             granted_at: Instant::ZERO,
             next_round: Instant::ZERO,
@@ -133,6 +136,80 @@ impl Node {
         in_tree as f64 * scale * (slots as f64) < self.swarm_size as f64
     }
 
+    /// Whether this relay gives up its first-ranked tree for its second-ranked one.
+    ///
+    /// RULE: A lower layer is seated first (Ch1 §1.2.1 §1.4). The second-ranked tree
+    ///       must carry a lower layer and lack seats for the swarm. A relay that
+    ///       cannot hold two trees then leaves its first-ranked tree. A viewer with
+    ///       no seat in the base layer plays nothing.
+    ///
+    /// Each candidate has a draw that comes from its NodeID. The candidates with the
+    /// lowest draws move, as many as the shortfall calls for, so every relay names
+    /// the same set.
+    ///
+    /// Args:
+    ///     matrix: The slicing matrix in force.
+    ///     first: The first-ranked tree of this relay.
+    ///     second: The second-ranked tree, which cannot seat the swarm.
+    ///     in_second: Known relays of the second-ranked tree.
+    ///     known: Known relays of all trees.
+    fn swap_draw(
+        &self,
+        matrix: &bs_media::SlicingMatrix,
+        first: TreeId,
+        second: TreeId,
+        in_second: usize,
+        known: usize,
+    ) -> bool {
+        let (Some(a), Some(b)) = (matrix.tree(first), matrix.tree(second)) else {
+            return false;
+        };
+        if b.layer_end >= a.layer {
+            return false;
+        }
+        let slots = self.params.slots(
+            self.cfg.upload_kbps,
+            1,
+            self.trees[second.index()].slot_rate(b.bitrate_kbps),
+            self.mean_child_parity(),
+        );
+        if slots == 0 {
+            return false;
+        }
+        let m = matrix.m();
+        let scale = (self.relay_count as f64 / known.max(1) as f64).max(1.0);
+        let short = (self.swarm_size as f64 / slots as f64).ceil() - in_second as f64 * scale;
+        // Relays that the same rule lets move: a higher layer first, this tree second.
+        // The relays with the lowest draws move, as many as the shortfall calls for.
+        let draw = |id: &bs_wire::NodeId| {
+            let mut seed = id.0.to_vec();
+            seed.extend_from_slice(b"cover-swap");
+            bs_crypto::blake3_hash(&seed).0
+        };
+        let own = self.peer_record();
+        let own_draw = draw(&own.node_id);
+        let mut seen = std::collections::BTreeSet::new();
+        let ahead = self
+            .passive
+            .values()
+            .chain(self.membership.active.values().map(|a| &a.record))
+            .filter(|r| {
+                r.node_id != own.node_id
+                    && r.node_class == NodeClass::Relay
+                    && !r.flags.source
+                    && r.flags.reachability != Reachability::Symmetric
+                    && !r.assigned_trees.contains(second)
+                    && seen.insert(r.node_id)
+            })
+            .filter(|r| {
+                let rank = rendezvous::rendezvous_rank(&r.node_id, m);
+                rank[1] == second && matrix.tree(rank[0]).is_some_and(|t| t.layer > b.layer_end)
+            })
+            .filter(|r| draw(&r.node_id) < own_draw)
+            .count();
+        (ahead as f64) * scale < short
+    }
+
     /// Take or release the balance grant. Runs every `BALANCE_PERIOD`.
     pub(super) fn balance_round(&mut self) {
         if self.now < self.balance.next_round {
@@ -145,7 +222,7 @@ impl Node {
         let m = matrix.m();
         if m < 2
             || !(self.params.balance_grant || self.params.coverage_grant)
-            || self.state != Lifecycle::Active
+            || !matches!(self.state, Lifecycle::Active | Lifecycle::Connecting)
             || self.is_source()
             || self.is_ingress()
             || self.effective_class() != NodeClass::Relay
@@ -161,7 +238,8 @@ impl Node {
             }
             self.balance.last_m = m;
         }
-        let quiet = self.now < self.balance.quiet_until || self.pending_update.is_some();
+        let pending = self.pending_update.is_some();
+        let quiet = self.now < self.balance.quiet_until || pending;
         let rank = rendezvous::rendezvous_rank(&self.node_id(), m);
         let (first, second) = (rank[0], rank[1]);
         let (counts, relays) = self.known_relays_per_tree(m);
@@ -199,12 +277,26 @@ impl Node {
         } else if self.balance.empty_since.is_none() {
             self.balance.empty_since = Some(self.now);
         }
-        let cover = self.params.coverage_grant
+        // RULE: A relay that finds no free slot in the tree for `COVER_WAIT` takes the
+        //       tree as short. The records can say otherwise. The record of a relay
+        //       that left the tree at a resize names the tree until its refresh.
+        let seatless = self.trees[second.index()].parent.is_none()
             && self
-                .balance
-                .empty_since
+                .join_stats
+                .get(second.index())
+                .and_then(|j| j.seatless_since)
                 .is_some_and(|t| self.now.duration_since(t) >= COVER_WAIT);
-        if quiet {
+        let cover = self.params.coverage_grant
+            && (seatless
+                || self
+                    .balance
+                    .empty_since
+                    .is_some_and(|t| self.now.duration_since(t) >= COVER_WAIT));
+        // RULE: The quiet time after a resize holds back the balance grant only. A
+        //       tree that cannot seat the swarm starves viewers until a relay covers
+        //       the tree. The ladder shrinks only after the registrations of lost
+        //       relays expire.
+        if pending || (quiet && !cover) {
             return;
         }
         if !cover {
@@ -220,9 +312,7 @@ impl Node {
         }
         // The relay must receive the tree it is to relay.
         let t = &self.trees[second.index()];
-        if !t.subscribed || t.parent.is_none() || t.verified_segments == 0 {
-            return;
-        }
+        let receives = t.subscribed && t.parent.is_some() && t.verified_segments > 0;
         // Capacity gate: one slot at least in each of the two trees. Spare capacity
         // must also buy one slot in the granted tree now.
         let parity = self.mean_child_parity();
@@ -235,9 +325,6 @@ impl Node {
                 })
                 .unwrap_or(0)
         };
-        if slots(first, 2) < 1 || slots(second, 2) < 1 {
-            return;
-        }
         let whole = slots(first, 1).max(1);
         let held = self.trees[first.index()]
             .children
@@ -245,7 +332,24 @@ impl Node {
             .filter(|c| c.draining_until.is_none())
             .count() as u16;
         let spare = 1.0 - held.clamp(slots(first, 2), whole) as f64 / whole as f64;
-        if (slots(second, 1) as f64 * spare) < 1.0 {
+        let both = slots(first, 2) >= 1
+            && slots(second, 2) >= 1
+            && (slots(second, 1) as f64 * spare) >= 1.0;
+        if !(receives && both) {
+            if !cover {
+                return;
+            }
+            if seatless && both {
+                // The relay joins the tree as its relay and then seats others.
+                self.balance.coverage = true;
+                self.set_grant(Some(second));
+            } else if self.swap_draw(&matrix, first, second, counts[second.index()], relays) {
+                self.balance.coverage = true;
+                self.balance.swapped = true;
+                self.set_grant(Some(second));
+                // The first-ranked tree is no longer relayed: its children drain.
+                self.shed_capacity(first);
+            }
             return;
         }
         if cover {
@@ -319,6 +423,9 @@ impl Node {
 
     /// Apply a grant change: roles, slots and the registered record follow.
     fn set_grant(&mut self, tree: Option<TreeId>) {
+        if tree.is_none() {
+            self.balance.swapped = false;
+        }
         self.balance.granted = tree;
         self.balance.granted_at = self.now;
         self.configure_tree_roles();

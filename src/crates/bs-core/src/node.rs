@@ -840,8 +840,18 @@ impl Node {
             // RULE: A balance grant covers the second-ranked tree only, and only while
             //       the node receives that tree.
             match self.balance.granted {
-                Some(g) if rank.get(1) == Some(&g) && subscribed.contains(g) => set.insert(g),
-                _ => self.balance.granted = None,
+                // A relay that cannot hold both trees relays the granted tree alone.
+                Some(g) if rank.get(1) == Some(&g) && subscribed.contains(g) => {
+                    if self.balance.swapped {
+                        set = TreeSet::single(g);
+                    } else {
+                        set.insert(g);
+                    }
+                }
+                _ => {
+                    self.balance.granted = None;
+                    self.balance.swapped = false;
+                }
             }
             set
         } else {
@@ -1220,6 +1230,15 @@ impl Node {
                 self.trees[tree.index()].join = JoinState::Idle;
                 return;
             }
+            // RULE: A WARMING candidate has slots within a moment: the shortage is a
+            //       growth transient, and the count of seatless time starts again.
+            if saw_warming {
+                self.join_stats[tree.index()].seatless_since = None;
+            } else if saturated_seen > 0 {
+                self.join_stats[tree.index()]
+                    .seatless_since
+                    .get_or_insert(self.now);
+            }
             self.join_round_failed(tree, saturated_seen);
             return;
         }
@@ -1506,7 +1525,12 @@ impl Node {
         //       own descendant (Ch1 §1.2.2 cycle guard). The probe filter applies the
         //       rule to candidates; a bridge relay was never probed, so ACCEPTED is
         //       checked too.
-        let was_depth = self.trees[idx].last_depth;
+        // RULE: A node with a parent compares with its current depth. The depth of an
+        //       earlier detach is stale during a warm repair or a migration.
+        let was_depth = match self.trees[idx].depth {
+            u8::MAX => self.trees[idx].last_depth,
+            d => d,
+        };
         let descendant_risk = !self.trees[idx].children.is_empty()
             && was_depth != u8::MAX
             && a.hop_depth > was_depth
@@ -1547,6 +1571,7 @@ impl Node {
         self.trees[idx].migrating = false;
         self.join_stats[idx].failed_rounds = 0;
         self.join_stats[idx].warming_rounds = 0;
+        self.join_stats[idx].seatless_since = None;
         // A warm repair (drain) leaves an old parent: keep taking its blocks until
         // the new parent delivers, then release it (spec step 3).
         if let Some(op) = old_parent {

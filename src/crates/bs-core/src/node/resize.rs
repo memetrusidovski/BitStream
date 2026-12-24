@@ -162,6 +162,24 @@ impl Node {
         m
     }
 
+    /// The largest forest of at most `m` trees in which every tree carries a block.
+    ///
+    /// Args:
+    ///     m: The forest size the ladder asks for.
+    ///     layers: Layers of the ladder in use, from the base layer.
+    fn forest_cap(&self, m: u8, layers: u8) -> u8 {
+        let Some(p) = self.publisher.as_ref() else {
+            return m;
+        };
+        let Some(body) = p.last_body.as_ref() else {
+            return m;
+        };
+        let ladder = Ladder {
+            layers: p.ladder.layers[..(layers as usize).min(p.ladder.len())].to_vec(),
+        };
+        cap_forest(m, &ladder, &body.layer_block_counts)
+    }
+
     /// Source: decide a resize, fold or unfold after a record store.
     pub(super) fn forest_consider(&mut self) {
         if !self.params.dynamic_forest || self.pending_update.is_some() {
@@ -179,7 +197,7 @@ impl Node {
             .map(|t| self.now.duration_since(t) < self.params.tau_forest)
             .unwrap_or(false);
         // Resize by the ladder.
-        let target = self.forest_target(m_cur);
+        let target = self.forest_cap(self.forest_target(m_cur), layers_now);
         if target != m_cur {
             let next_thr = self
                 .params
@@ -214,7 +232,7 @@ impl Node {
             if starving {
                 self.forest.folded += 1;
                 self.forest.relays_at_fold = self.relay_count;
-                self.forest_announce(m_cur, layers_now - 1);
+                self.forest_announce(self.forest_cap(m_cur, layers_now - 1), layers_now - 1);
                 return;
             }
         }
@@ -539,6 +557,18 @@ impl Node {
         }
         self.trees.truncate(new_m as usize);
         self.join_stats.truncate(new_m as usize);
+        // RULE: The relay trees of a child follow the new forest size
+        //       (Ch1 §1.2.4 §4.5). The set taken at admission names the trees of
+        //       the old layout. With the old set a parent counts a plain subscriber
+        //       as a relay. The parent then refuses the relays of the tree.
+        for t in &mut self.trees {
+            for c in t.children.values_mut() {
+                if !c.assigned_trees.is_empty() {
+                    let rank = bs_crypto::rendezvous::rendezvous_rank(&c.node_id, new_m);
+                    c.assigned_trees = bs_wire::TreeSet::single(rank[0]);
+                }
+            }
+        }
         if self.is_source() {
             for t in &mut self.trees {
                 t.assigned = true;
@@ -692,6 +722,34 @@ impl Node {
 }
 
 /// A matrix from wire entries; the layer count is the highest layer named plus one.
+/// The largest forest of at most `m` trees in which every tree carries a block.
+///
+/// RULE: A layer has no more stripes than a chunk has blocks of the layer
+///       (Ch1 §1.2.4 §4.2.1). A stripe beyond the block count carries nothing,
+///       and the children of an empty tree lose their parent at every stall check.
+///
+/// Args:
+///     m: The forest size the ladder asks for.
+///     ladder: The layers in use.
+///     block_counts: Blocks of each layer in one chunk, from the base layer.
+fn cap_forest(m: u8, ladder: &Ladder, block_counts: &[u16]) -> u8 {
+    let mut m = m;
+    while m > 1 {
+        let fits = SlicingMatrix::allocate(1, m, ladder).is_ok_and(|x| {
+            x.trees.iter().all(|t| {
+                block_counts
+                    .get(t.layer as usize)
+                    .is_none_or(|k| u16::from(t.stripe_count) <= *k)
+            })
+        });
+        if fits {
+            break;
+        }
+        m -= 1;
+    }
+    m
+}
+
 fn matrix_from_entries(version: u8, entries: &[TreeMappingEntry]) -> SlicingMatrix {
     let layers = entries.iter().map(|t| t.layer + 1).max().unwrap_or(1);
     SlicingMatrix::from_entries(version, entries, layers)
@@ -703,4 +761,28 @@ fn median_u32(v: &mut [u32]) -> Option<u32> {
     }
     v.sort_unstable();
     Some(v[v.len() / 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forest_never_has_a_tree_without_blocks() {
+        let reference = Ladder::reference();
+        // Three layers of 3, 3 and 6 blocks seat six trees.
+        assert_eq!(cap_forest(6, &reference, &[3, 3, 6]), 6);
+        // The base layer alone has 3 blocks: a fourth stripe carries nothing.
+        let base = Ladder {
+            layers: reference.layers[..1].to_vec(),
+        };
+        assert_eq!(cap_forest(6, &base, &[3]), 3);
+        assert_eq!(cap_forest(2, &base, &[3]), 2);
+        // Two layers of 3 blocks each seat 3 stripes per layer.
+        let two = Ladder {
+            layers: reference.layers[..2].to_vec(),
+        };
+        assert_eq!(cap_forest(6, &two, &[3, 3]), 6);
+        assert_eq!(cap_forest(6, &two, &[2, 3]), 4);
+    }
 }

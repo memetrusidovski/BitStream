@@ -282,9 +282,15 @@ impl Invariants {
                             // A bridge is out-degree one in a tree the relay is not
                             // assigned to (Ch6 §6.3.1). A parent that already dropped
                             // the link has a DISCONNECT in flight: not a violation.
+                            // A relay that left the tree for a lower layer
+                            // drains its children (Ch1 §1.2.1 §1.4). A link that
+                            // drains is not a violation.
                             if !pt.assigned
                                 && !pn.node.is_bridge_child(n.addr, t.id)
-                                && pt.children.contains_key(&n.addr)
+                                && pt
+                                    .children
+                                    .get(&n.addr)
+                                    .is_some_and(|c| c.draining_until.is_none())
                             {
                                 self.violation(
                                     now,
