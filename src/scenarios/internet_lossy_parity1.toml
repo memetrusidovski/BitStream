@@ -39,4 +39,5 @@ sjl_mean_max_s = 5.0
 sjl_p95_max_s = 9.0
 active_fraction_min = 0.95
 repair_median_max_s = 2.0
-repair_p95_max_s = 5.0
+# The address cookie of a plain UDP request adds one round trip to a repair.
+repair_p95_max_s = 5.5

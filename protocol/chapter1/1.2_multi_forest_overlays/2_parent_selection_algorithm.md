@@ -118,6 +118,13 @@ def execute_tree_join(node_i, target_tree_m, dht_interface, passive_pool):
                       and r.reachability != SYMMETRIC
                       and r.node_id not in node_i.current_parents]      # distinct-parent rule (§1.3)
 
+    # A peer whose last round for m found no free slot also probes the relays ranked
+    # second for m. They are not candidates: the PROBE shows them the demand (§1.4).
+    if node_i.seatless_in(target_tree_m) and layer_of(target_tree_m) == 0:
+        probe_only = [r for r in records
+                      if r.node_class == RELAY
+                      and rendezvous_rank(r.node_id, M)[1] == target_tree_m]
+
     if not candidate_list:
         # No relay is assigned to m: the source is the parent of last resort. A relay
         # ranked second for m takes the coverage grant within seconds (§1.4) and then

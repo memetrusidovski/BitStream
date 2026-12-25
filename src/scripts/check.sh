@@ -69,8 +69,13 @@ fi
 
 if [ "$TIER" = full ] || [ "$TIER" = all ]; then
   run_step "sim gates: 5 seeds" "scripts/gates.py run --seeds 5" scripts/gates.py run --seeds 5
+  # WHY: A fault that needs an unlucky rendezvous assignment hides from seeds 1 to 5.
+  #      The baseline holds no values for the second range, so drift is not judged.
+  run_step "sim gates: seeds 51 to 55" "scripts/gates.py run --seeds 5 --first-seed 51 --no-drift" \
+    scripts/gates.py run --seeds 5 --first-seed 51 --no-drift
 else
   skip_step "sim gates: 5 seeds" "run scripts/check.sh full"
+  skip_step "sim gates: seeds 51 to 55" "run scripts/check.sh full"
 fi
 
 # COMPATIBILITY: BS_FLEET=1 added the fleet to a run before the tiers existed.

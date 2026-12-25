@@ -31,6 +31,9 @@ pub struct ProbeResult {
     pub rtt_ms: f64,
     /// Score, once computed.
     pub score: f64,
+    /// Whether the responder relays the tree. A relay ranked second for the tree is
+    /// probed to show demand and is not a parent.
+    pub relays_tree: bool,
 }
 
 /// The join state machine for one tree.

@@ -13,7 +13,7 @@ Run everything:
 
 ```
 scripts/check.sh          # quick: fmt, clippy, tests, cross-decoder, sim gates, smoke test
-scripts/check.sh full     # quick, then the sim gates over 5 seeds against baselines/sim.json
+scripts/check.sh full     # quick, then the sim gates over seeds 1 to 5 against baselines/sim.json and over seeds 51 to 55
 scripts/check.sh fleet    # the Docker fleet matrix against baselines/fleet.json
 ```
 

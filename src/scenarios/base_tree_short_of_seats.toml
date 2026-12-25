@@ -36,6 +36,6 @@ psr_max = 0.01
 # tree 1. Without the move the active fraction is 0.5 on this seed.
 active_fraction_min = 1.0
 sjl_mean_max_s = 13.0
-sjl_p95_max_s = 24.0
+sjl_p95_max_s = 20.0
 repair_median_max_s = 5.0
 repair_p95_max_s = 12.0

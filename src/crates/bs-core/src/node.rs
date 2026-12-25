@@ -922,11 +922,32 @@ impl Node {
             .values()
             .map(|c| c.node_id)
             .collect();
+        // RULE: A viewer with no seat in a base-layer tree also probes the relays
+        //       ranked second for the tree. The probes tell those relays to cover the
+        //       tree. A higher layer does not ask. A relay that answers gives up slots
+        //       in its own tree, and the swarm then plays fewer layers in total.
+        let base = self
+            .matrix
+            .as_ref()
+            .and_then(|x| x.tree(tree))
+            .is_some_and(|i| i.layer == 0);
+        let seatless = base
+            && self.trees[tree.index()].parent.is_none()
+            && self
+                .join_stats
+                .get(tree.index())
+                .is_some_and(|j| j.seatless_since.is_some());
         let mut v: Vec<PeerRecord> = self
             .passive
             .values()
             .chain(self.membership.active.values().map(|a| &a.record))
-            .filter(|r| r.relays(tree))
+            .filter(|r| {
+                r.relays(tree)
+                    || (seatless
+                        && r.node_class == NodeClass::Relay
+                        && !r.flags.source
+                        && rendezvous::rendezvous_rank(&r.node_id, m as u8)[1] == tree)
+            })
             .filter(|r| r.flags.reachability != bs_wire::Reachability::Symmetric)
             .filter(|r| r.node_id != self.node_id())
             .filter(|r| !self.bad_peers.contains(&r.node_id))
@@ -1114,6 +1135,7 @@ impl Node {
                 let score = params.score(pr.k_avail, pr.reliability_f32(), rtt_ms, pr.hop_count);
                 c.response = Some(ProbeResult {
                     k_avail: pr.k_avail,
+                    relays_tree: pr.flags.source || pr.assigned_trees.contains(tree),
                     reliability: pr.reliability_f32(),
                     hop: pr.hop_count,
                     tree_state: pr.tree_state,
@@ -1181,6 +1203,10 @@ impl Node {
         self.join_stats[tree.index()].last_answered = answered;
         for c in candidates {
             let Some(r) = c.response else { continue };
+            // A relay ranked second for the tree was probed to show the demand only.
+            if !r.relays_tree {
+                continue;
+            }
             match r.tree_state {
                 bs_wire::TreeState::Warming => saw_warming = true,
                 bs_wire::TreeState::Unparented => saturated_seen += 1,
@@ -2705,6 +2731,9 @@ impl Node {
             return;
         }
         let idx = p.tree_id.index();
+        if idx < self.trees.len() {
+            self.note_seat_demand(p.tree_id);
+        }
         let (k_avail, hop, state, live_edge) = match self.trees.get(idx) {
             Some(t) => (
                 t.k_avail(self.is_source(), self.prestream()),

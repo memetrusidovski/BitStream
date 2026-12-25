@@ -44,7 +44,8 @@ regions = 2
 [kpis]
 psr_max = 0.02
 sjl_mean_max_s = 5.0
-sjl_p95_max_s = 9.0
+# The address cookie of a plain UDP request adds one round trip to each join step.
+sjl_p95_max_s = 9.5
 active_fraction_min = 0.95
 repair_median_max_s = 3.0
 # Repair p95 rests on about thirty repairs and moves by seconds with the seed.
