@@ -511,6 +511,18 @@ impl Node {
             self.audit_check_equivocation(&old, &pou);
         }
         let (tree, seg, loss) = (pou.tree_id, pou.segment.0, pou.loss_rate);
+        // WHY: A child gains relay duties after admission (a late matrix, a balance
+        //      grant). The displacement rule reads these fields to spare relays.
+        //      The parent takes them from each receipt (Ch1 §1.2.3).
+        if let Some(c) = tree
+            .is_tree()
+            .then(|| self.trees.get_mut(tree.index()))
+            .flatten()
+            .and_then(|t| t.children.get_mut(&from))
+        {
+            c.assigned_trees = pou.assigned_trees;
+            c.node_class = pou.node_class;
+        }
         self.incentive.receipts.insert(
             key,
             StoredReceipt {

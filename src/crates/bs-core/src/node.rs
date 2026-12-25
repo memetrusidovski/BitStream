@@ -937,6 +937,7 @@ impl Node {
                 .join_stats
                 .get(tree.index())
                 .is_some_and(|j| j.seatless_since.is_some());
+        let this_parent = self.trees[tree.index()].parent.as_ref().map(|p| p.node_id);
         let mut v: Vec<PeerRecord> = self
             .passive
             .values()
@@ -953,6 +954,9 @@ impl Node {
             .filter(|r| !self.bad_peers.contains(&r.node_id))
             .filter(|r| !self.audit_banned(&r.node_id))
             .filter(|r| !my_parents.contains(&r.node_id) || r.flags.source)
+            // RULE: Never ask the parent of this tree for a seat in the same tree. The
+            //       source is a candidate above only as the parent of other trees.
+            .filter(|r| this_parent != Some(r.node_id))
             .filter(|r| !my_children.contains(&r.node_id))
             .filter(|r| self.trees[tree.index()].avoid_parent != Some(r.node_id))
             .filter(|r| !prefix_full(r))
@@ -1756,6 +1760,19 @@ impl Node {
             .map(|t| t.children.contains_key(&from))
             .unwrap_or(false)
         {
+            // RULE: A child under a drain keeps the old link until the deadline. The
+            //       child still counts the node as its parent, and a silent cut
+            //       stalls the whole subtree of the child.
+            let draining = self.trees[idx]
+                .children
+                .get(&from)
+                .is_some_and(|c| c.draining_until.is_some());
+            if draining {
+                let mut f = reject(DisconnectReason::RejectedSaturated);
+                f.sender = self.node_id();
+                self.send(from, Channel::Control, Frame::Disconnect(f), None);
+                return;
+            }
             // The session stays open: the admission below reuses it.
             self.detach_child_link(n.tree_id, from, "rejoin");
         }
