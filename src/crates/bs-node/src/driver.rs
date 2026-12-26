@@ -298,6 +298,9 @@ pub struct RunReport {
     /// Validation blocks rejected (proof of work, address binding or signature).
     #[serde(default)]
     pub vb_rejected: u64,
+    /// Local paths confirmed with peers behind the same NAT (Ch6 §6.2.3).
+    #[serde(default)]
+    pub local_paths_bound: u64,
     /// Incentive counters (Ch5): receipts issued / accepted / rejected by reason,
     /// deadline misses by our children, children evicted for missed receipts,
     /// choke-state changes toward peers, PULL_REQUESTs refused as choked.
@@ -2123,6 +2126,7 @@ impl Driver {
                 .collect(),
             dht_rpc_served: self.node.dht_rpc_served(),
             vb_rejected: self.node.vb_rejected(),
+            local_paths_bound: self.node.local_paths_bound(),
             incentives: {
                 let mut i = self.incentives.clone();
                 i.deadline_evictions = self.node.deadline_evictions();

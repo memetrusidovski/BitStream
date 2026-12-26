@@ -2650,6 +2650,11 @@ impl Node {
         self.vb_rejected
     }
 
+    /// Local paths confirmed so far (Ch6 §6.2.3).
+    pub fn local_paths_bound(&self) -> u64 {
+        self.nat.local_paths_bound
+    }
+
     fn on_ping(&mut self, from: PeerAddr, p: Ping) {
         let d = Difficulty {
             c1: self.params.c1,

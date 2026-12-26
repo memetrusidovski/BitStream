@@ -480,6 +480,7 @@ fn print_swarm_summary(label: &str, reports: &[Option<bs_node::RunReport>]) -> b
     );
     let (mut played, mut starved, mut never, mut mismatched) = (0u64, 0u64, 0usize, 0usize);
     let mut joins = Vec::new();
+    let mut local_paths = 0u64;
     for (i, r) in reports.iter().enumerate() {
         let name = format!("{label}-{i}");
         let Some(r) = r else {
@@ -488,6 +489,7 @@ fn print_swarm_summary(label: &str, reports: &[Option<bs_node::RunReport>]) -> b
             continue;
         };
         played += r.steady_played;
+        local_paths += r.local_paths_bound;
         starved += r.steady_starved;
         match r.first_chunk_s {
             Some(t) => joins.push(t),
@@ -526,7 +528,7 @@ fn print_swarm_summary(label: &str, reports: &[Option<bs_node::RunReport>]) -> b
         1.0
     };
     println!(
-        "{label}: {} viewers, {} played, {} never played, {} hash mismatches, starvation {:.3} %, join median {} p90 {}",
+        "{label}: {} viewers, {} played, {} never played, {} hash mismatches, starvation {:.3} %, join median {} p90 {}, {} local paths",
         reports.len(),
         joins.len(),
         never,
@@ -534,6 +536,7 @@ fn print_swarm_summary(label: &str, reports: &[Option<bs_node::RunReport>]) -> b
         psr * 100.0,
         pct(0.5).map(|t| format!("{t:.1} s")).unwrap_or_else(|| "-".into()),
         pct(0.9).map(|t| format!("{t:.1} s")).unwrap_or_else(|| "-".into()),
+        local_paths,
     );
     never == 0 && mismatched == 0
 }
