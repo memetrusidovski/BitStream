@@ -81,6 +81,7 @@ This index defines the complete, granular folder structure of the protocol speci
 *   **`6.2_quic_ice/`**
     *   `1_candidate_gathering.md`: STUN/ICE bidirectional probing loops.
     *   `2_64bit_connid_migration.md`: Seamless physical interface handovers in QUIC.
+    *   `3_local_path.md`: The local path between two peers behind one NAT.
 *   **`6.3_emergent_relays/`**
     *   `1_recruitment_criteria.md`: Uptime and bandwidth rules for emergent relays; the bridge as a tree edge charged to the tree budget.
     *   `2_3x_multiplier_economics.md`: How the system pays relays with premium stream latency.

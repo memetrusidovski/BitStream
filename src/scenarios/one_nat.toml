@@ -1,0 +1,27 @@
+# Thirty viewers behind one NAT that does not hairpin (Ch6 §6.2.3). Their Peer
+# Records carry one public IP, so they reach each other only over local paths.
+# Found on a two-machine run: without local paths the viewers took the whole
+# stream from the publisher, and most of them never played.
+seed = 3
+duration_s = 120.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 60000
+
+[[viewers]]
+label = "home"
+count = 30
+class = "relay"
+upload_kbps = { min = 20000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 8.0 }
+lan_subnet = 7
+shared_nat = true
+
+[network]
+regions = 1
+loss = 0.0
+
+[kpis]
+active_fraction_min = 0.95

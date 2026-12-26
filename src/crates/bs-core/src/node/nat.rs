@@ -13,14 +13,14 @@ use bs_wire::frames::{
     BIND_SOURCE_INGRESS,
 };
 use bs_wire::{
-    Frame, FrameType, NodeClass, NodeId, PeerFlags, PeerRecord, Reachability, TreeId, TreeSet,
-    WireAddr,
+    Encode, Frame, FrameType, NodeClass, NodeId, PeerFlags, PeerRecord, Reachability, TreeId,
+    TreeSet, WireAddr,
 };
 
 use super::Node;
 use crate::dht::prefix_key;
 use crate::forest::{ChildLink, ParentLink};
-use crate::io::{Channel, Event, PeerAddr};
+use crate::io::{Channel, Event, Output, PeerAddr};
 use crate::join::JoinState;
 use crate::time::{Duration, Instant};
 
@@ -56,9 +56,66 @@ const OBSERVERS_MAX: usize = 256;
 /// Addresses that a reflection can add a dynamic nonce for.
 const REFLECTED_BINDS_MAX: usize = 4;
 
+/// Local paths held at one time (Ch6 §6.2.3).
+const LOCAL_PATHS_MAX: usize = 64;
+/// Life of a local path that no frame of the peer confirmed.
+const LOCAL_UNCONFIRMED: Duration = Duration::from_secs(2);
+/// Window after a punch with a local address in which the PING of the target binds.
+const LOCAL_PUNCH_VALIDITY: Duration = Duration::from_secs(1);
+
+/// An unconfirmed path sends its PING a second time after this long.
+const LOCAL_RETRY: Duration = Duration::from_secs(1);
+/// Longest wait of a frame for the local path of its peer.
+const LOCAL_HOLD: Duration = Duration::from_millis(300);
+/// Frames and session requests held for one peer.
+const LOCAL_HELD_PER_PEER: usize = 8;
+/// Records of peers behind our NAT kept for a punch.
+const LOCAL_PEERS_MAX: usize = 256;
+
+/// A binding from the public address of a peer behind our NAT to its local address.
+#[derive(Debug, Clone)]
+struct LocalPath {
+    local: PeerAddr,
+    node_id: NodeId,
+    /// A frame signed by `node_id` arrived from `local`.
+    confirmed: bool,
+    since: Instant,
+    last_rx: Instant,
+    /// The second PING of an unconfirmed path went out.
+    retried: bool,
+}
+
+/// Whether `ip` is in a range that only routes inside a private network.
+fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private() || v4.is_link_local() || (o[0] == 100 && (o[1] & 0xC0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments()[0];
+            (s & 0xFE00) == 0xFC00 || (s & 0xFFC0) == 0xFE80
+        }
+    }
+}
+
 /// NAT state on a node.
 #[derive(Debug, Default)]
 pub struct NatState {
+    /// Local paths by the public address of the peer.
+    local_paths: BTreeMap<PeerAddr, LocalPath>,
+    /// The public address behind each local address of `local_paths`.
+    local_in: BTreeMap<PeerAddr, PeerAddr>,
+    /// Punches sent with our local address: the public address of the target, and when.
+    local_wanted: BTreeMap<NodeId, (PeerAddr, Instant)>,
+    /// Peers behind our NAT by public address: the record, and who named it.
+    local_peers: BTreeMap<PeerAddr, (PeerRecord, PeerAddr)>,
+    /// Outputs that wait for a local path, by public address, and since when.
+    local_held: BTreeMap<PeerAddr, (Instant, Vec<Output>)>,
+    /// Peers whose punch bound no path in time, and when. Nothing waits for them.
+    local_failed: BTreeMap<PeerAddr, Instant>,
+    /// Local paths bound so far.
+    pub local_paths_bound: u64,
     /// Reflected addresses by responder, until reachability is known.
     reflections: BTreeMap<PeerAddr, WireAddr>,
     /// When a second responder stops being waited for; set by the first reflection,
@@ -545,11 +602,37 @@ impl Node {
         for r in records {
             self.nat.referrers.insert(r.node_id, from);
         }
+        self.note_local_peers(records, from);
+    }
+
+    /// Remember the records of peers behind our own NAT, and who named them.
+    pub(super) fn note_local_peers(&mut self, records: &[PeerRecord], from: PeerAddr) {
+        for r in records {
+            if !self.same_nat(r.addr.0) || r.addr.0 == from {
+                continue;
+            }
+            if self.nat.local_peers.len() >= LOCAL_PEERS_MAX
+                && !self.nat.local_peers.contains_key(&r.addr.0)
+            {
+                continue;
+            }
+            self.nat.local_peers.insert(r.addr.0, (*r, from));
+        }
     }
 
     /// Ask a CONE candidate's referrer to relay a punch request before the PROBE.
     pub(super) fn punch_if_needed(&mut self, candidate: &PeerRecord) {
-        if candidate.flags.reachability != Reachability::Cone {
+        // RULE: A candidate behind our own NAT gets our local address, whatever its
+        //       reachability (Ch6 §6.2.3).
+        let local = (self.same_nat(candidate.addr.0)
+            && !self.nat.local_paths.contains_key(&candidate.addr.0))
+        .then(|| self.nat.bound_addr.map(WireAddr))
+        .flatten();
+        if candidate.flags.reachability != Reachability::Cone && local.is_none() {
+            return;
+        }
+        // RULE: A bound local path needs no punch. No NAT sits on the path.
+        if self.nat.local_paths.contains_key(&candidate.addr.0) {
             return;
         }
         let open = self
@@ -569,7 +652,9 @@ impl Node {
         if recent {
             return;
         }
-        let Some(referrer) = self.nat.referrers.get(&candidate.node_id).copied() else {
+        let named = self.nat.referrers.get(&candidate.node_id).copied();
+        let named = named.or_else(|| self.nat.local_peers.get(&candidate.addr.0).map(|p| p.1));
+        let Some(referrer) = named else {
             return;
         };
         self.nat.punched.insert(candidate.node_id, self.now);
@@ -577,11 +662,26 @@ impl Node {
         let mut body = Vec::with_capacity(64);
         body.extend_from_slice(&candidate.node_id.0);
         body.extend_from_slice(sid.as_bytes());
+        if let Some(l) = local {
+            body.extend_from_slice(&l.to_vec());
+            if self.nat.local_wanted.len() >= LOCAL_PATHS_MAX {
+                let now = self.now;
+                self.nat
+                    .local_wanted
+                    .retain(|_, (_, t)| now.duration_since(*t) < LOCAL_PUNCH_VALIDITY);
+            }
+            if self.nat.local_wanted.len() < LOCAL_PATHS_MAX {
+                self.nat
+                    .local_wanted
+                    .insert(candidate.node_id, (candidate.addr.0, self.now));
+            }
+        }
         let vb = self.validation_block(referrer, FrameType::PUNCH_REQUEST, &body);
         let f = PunchFrame::Request(PunchRequest {
             validation: vb,
             target: candidate.node_id,
             stream_id: sid,
+            local,
         });
         self.nat.punches_sent += 1;
         self.emit(Event::PunchSent {
@@ -597,6 +697,9 @@ impl Node {
                 let mut body = Vec::with_capacity(64);
                 body.extend_from_slice(&r.target.0);
                 body.extend_from_slice(r.stream_id.as_bytes());
+                if let Some(l) = r.local {
+                    body.extend_from_slice(&l.to_vec());
+                }
                 if !self.verify_vb(
                     &r.validation,
                     FrameType::PUNCH_REQUEST,
@@ -620,14 +723,21 @@ impl Node {
                     flags: known.map(|k| k.flags).unwrap_or(PeerFlags::PUBLIC),
                     addr: WireAddr(from),
                 };
+                // SECURITY: Only a target behind the public IP of the requester can
+                //           use the local address. No other target learns it.
+                let local = r.local.filter(|_| target.ip() == from.ip());
                 let mut fbody = Vec::with_capacity(90);
                 fbody.extend_from_slice(&requester.node_id.0);
                 fbody.extend_from_slice(r.stream_id.as_bytes());
+                if let Some(l) = local {
+                    fbody.extend_from_slice(&l.to_vec());
+                }
                 let vb = self.validation_block(target, FrameType::PUNCH_REQUEST, &fbody);
                 let fwd = PunchFrame::Forward(PunchForward {
                     validation: vb,
                     requester,
                     stream_id: r.stream_id,
+                    local,
                 });
                 self.nat.punches_forwarded += 1;
                 self.send(target, Channel::Udp, Frame::PunchRequest(fwd), None);
@@ -636,6 +746,9 @@ impl Node {
                 let mut body = Vec::with_capacity(90);
                 body.extend_from_slice(&fw.requester.node_id.0);
                 body.extend_from_slice(fw.stream_id.as_bytes());
+                if let Some(l) = fw.local {
+                    body.extend_from_slice(&l.to_vec());
+                }
                 if !self.verify_vb(
                     &fw.validation,
                     FrameType::PUNCH_REQUEST,
@@ -670,8 +783,283 @@ impl Node {
                     return;
                 }
                 self.nat.punch_answered.insert(fw.requester.node_id, now);
+                if let Some(l) = fw.local {
+                    self.local_offer(fw.requester.node_id, fw.requester.addr.0, l.0);
+                }
                 // The PING opens our mapping toward the requester; its PROBE follows.
+                // With a local path the PING goes to the local address.
                 self.send_ping(fw.requester.addr.0);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ local paths
+
+    /// Whether the peer at `addr` shares our public IP and we hold a local address.
+    fn same_nat(&self, addr: PeerAddr) -> bool {
+        self.params.local_path
+            && self.nat.bound_addr.is_some()
+            && addr.ip() == self.cfg.addr.ip()
+            && addr != self.cfg.addr
+    }
+
+    /// Target side: bind an unconfirmed local path to a requester (Ch6 §6.2.3 rule 3).
+    fn local_offer(&mut self, node_id: NodeId, public: PeerAddr, local: PeerAddr) {
+        // SECURITY: The referrer chose `local`. Send to a private address only, and
+        //           only for a requester that claims our own public IP.
+        if !self.same_nat(public) || !is_private(local.ip()) || Some(local) == self.nat.bound_addr {
+            return;
+        }
+        // RULE: A confirmed path stays until it expires. An offer does not move it.
+        if self
+            .nat
+            .local_paths
+            .get(&public)
+            .is_some_and(|p| p.confirmed)
+        {
+            return;
+        }
+        self.local_bind(node_id, public, local, false);
+    }
+
+    fn local_bind(&mut self, node_id: NodeId, public: PeerAddr, local: PeerAddr, confirmed: bool) {
+        // RULE: One local address serves one public address.
+        if self.nat.local_in.get(&local).is_some_and(|p| *p != public) {
+            return;
+        }
+        if let Some(old) = self.nat.local_paths.remove(&public) {
+            self.nat.local_in.remove(&old.local);
+        }
+        if self.nat.local_paths.len() >= LOCAL_PATHS_MAX {
+            return;
+        }
+        self.nat.local_paths.insert(
+            public,
+            LocalPath {
+                local,
+                node_id,
+                confirmed,
+                since: self.now,
+                last_rx: self.now,
+                retried: false,
+            },
+        );
+        self.nat.local_in.insert(local, public);
+        self.local_release(public);
+        if confirmed {
+            self.local_confirmed(public, local);
+        }
+    }
+
+    /// Whether an output for `to` waits for a local path (Ch6 §6.2.3 rule 8).
+    fn local_must_wait(&self, to: PeerAddr) -> bool {
+        if !self.same_nat(to)
+            || self.nat.local_paths.contains_key(&to)
+            || self.nat.local_failed.contains_key(&to)
+        {
+            return false;
+        }
+        match self.nat.local_held.get(&to) {
+            Some((_, held)) => held.len() < LOCAL_HELD_PER_PEER,
+            None => {
+                self.nat.local_peers.contains_key(&to)
+                    && self.nat.local_held.len() < LOCAL_PATHS_MAX
+            }
+        }
+    }
+
+    /// Keep `o` back if its peer sits behind our NAT and no local path is bound.
+    ///
+    /// The first output for a peer starts the punch. Returns the output if the
+    /// transport must send it now.
+    pub(super) fn local_hold(&mut self, o: Output) -> Option<Output> {
+        let to = match &o {
+            Output::Send {
+                to,
+                channel: Channel::Udp,
+                ..
+            } => *to,
+            Output::OpenSession(to) => *to,
+            _ => return Some(o),
+        };
+        if !self.local_must_wait(to) {
+            return Some(o);
+        }
+        let now = self.now;
+        self.nat
+            .local_held
+            .entry(to)
+            .or_insert_with(|| (now, Vec::new()))
+            .1
+            .push(o);
+        if let Some((rec, _)) = self.nat.local_peers.get(&to).copied() {
+            self.punch_if_needed(&rec);
+        }
+        None
+    }
+
+    /// Send what waited for the peer at `public`.
+    fn local_release(&mut self, public: PeerAddr) {
+        let Some((_, held)) = self.nat.local_held.remove(&public) else {
+            return;
+        };
+        for o in held.into_iter().rev() {
+            self.out.push_front(o);
+        }
+    }
+
+    fn local_confirmed(&mut self, public: PeerAddr, local: PeerAddr) {
+        self.nat.local_paths_bound += 1;
+        self.emit(Event::LocalPathBound {
+            peer: public,
+            local,
+        });
+        // WHY: A session dialed to the public address before the path existed went
+        //      nowhere. Dial again over the path.
+        if self.sessions.get(&public).is_some_and(|s| !s.open) {
+            self.out.push_back(crate::io::Output::OpenSession(public));
+        }
+    }
+
+    /// The signer of a PING or PONG, if its signature verifies.
+    fn ping_signer(&self, frame: &Frame) -> Option<NodeId> {
+        let d = bs_crypto::pow::Difficulty {
+            c1: self.params.c1,
+            c2_min: self.params.c2_min,
+        };
+        let (vb, ty, body) = match frame {
+            Frame::Ping(p) => (
+                &p.validation,
+                FrameType::PING,
+                p.stream_id.as_bytes().to_vec(),
+            ),
+            Frame::Pong(p) => (&p.validation, FrameType::PONG, p.reflected.to_vec()),
+            Frame::CookieEcho(e) => return self.ping_signer(&e.inner),
+            _ => return None,
+        };
+        bs_crypto::Identity::verify_validation_block_unbound(vb, ty, &body, d)
+            .ok()
+            .map(|_| vb.node_id)
+    }
+
+    /// The address the node logic uses for a frame that arrived from `from`.
+    ///
+    /// A frame from the local address of a bound path counts as a frame from the
+    /// public address of the peer. The PING of a target we punched with our local
+    /// address binds the path (Ch6 §6.2.3 rules 4 to 6).
+    pub(super) fn local_inbound(&mut self, from: PeerAddr, frame: &Frame) -> PeerAddr {
+        if let Some(public) = self.nat.local_in.get(&from).copied() {
+            let signer = self
+                .nat
+                .local_paths
+                .get(&public)
+                .filter(|p| !p.confirmed)
+                .and_then(|_| self.ping_signer(frame));
+            let now = self.now;
+            let mut newly = false;
+            if let Some(p) = self.nat.local_paths.get_mut(&public) {
+                p.last_rx = now;
+                if !p.confirmed && signer == Some(p.node_id) {
+                    p.confirmed = true;
+                    newly = true;
+                }
+            }
+            if newly {
+                self.local_confirmed(public, from);
+            }
+            return public;
+        }
+        if self.nat.local_wanted.is_empty()
+            || self.nat.bound_addr.is_none()
+            || !is_private(from.ip())
+        {
+            return from;
+        }
+        // SECURITY: Only the signed PING of a peer we punched binds a path, and
+        //           only inside the punch window.
+        let Some(signer) = self.ping_signer(frame) else {
+            return from;
+        };
+        let Some((public, at)) = self.nat.local_wanted.get(&signer).copied() else {
+            return from;
+        };
+        if self.now.duration_since(at) > LOCAL_PUNCH_VALIDITY {
+            return from;
+        }
+        self.nat.local_wanted.remove(&signer);
+        self.local_bind(signer, public, from, true);
+        match self.nat.local_in.get(&from) {
+            Some(p) => *p,
+            None => from,
+        }
+    }
+
+    /// The address the node logic uses for a session event of the peer at `peer`.
+    pub(super) fn local_canonical(&self, peer: PeerAddr) -> PeerAddr {
+        self.nat.local_in.get(&peer).copied().unwrap_or(peer)
+    }
+
+    /// The address the transport must use to reach `to`.
+    pub(super) fn local_route(&self, to: PeerAddr) -> PeerAddr {
+        self.nat.local_paths.get(&to).map(|p| p.local).unwrap_or(to)
+    }
+
+    /// Drop unconfirmed and silent local paths (Ch6 §6.2.3 rules 5 and 7).
+    fn local_timers(&mut self) {
+        let now = self.now;
+        let tau = self.params.tau_local;
+        // RULE: A punch that bound no path in time ends the wait. The frames go to
+        //       the public address, and nothing waits for that peer for τ_local.
+        let late: Vec<PeerAddr> = self
+            .nat
+            .local_held
+            .iter()
+            .filter(|(_, (since, _))| now.duration_since(*since) >= LOCAL_HOLD)
+            .map(|(a, _)| *a)
+            .collect();
+        for a in late {
+            self.nat.local_failed.insert(a, now);
+            self.local_release(a);
+        }
+        self.nat
+            .local_failed
+            .retain(|_, t| now.duration_since(*t) < tau);
+        if self.nat.local_paths.is_empty() {
+            return;
+        }
+        // WHY: One lost PING or PONG leaves the requester with a path and this
+        //      node without one. The requester then sends where nothing answers.
+        let again: Vec<PeerAddr> = self
+            .nat
+            .local_paths
+            .iter_mut()
+            .filter(|(_, p)| {
+                !p.confirmed && !p.retried && now.duration_since(p.since) >= LOCAL_RETRY
+            })
+            .map(|(a, p)| {
+                p.retried = true;
+                *a
+            })
+            .collect();
+        for a in again {
+            self.send_ping(a);
+        }
+        let dead: Vec<PeerAddr> = self
+            .nat
+            .local_paths
+            .iter()
+            .filter(|(_, p)| {
+                if p.confirmed {
+                    now.duration_since(p.last_rx) > tau
+                } else {
+                    now.duration_since(p.since) > LOCAL_UNCONFIRMED
+                }
+            })
+            .map(|(a, _)| *a)
+            .collect();
+        for a in dead {
+            if let Some(p) = self.nat.local_paths.remove(&a) {
+                self.nat.local_in.remove(&p.local);
             }
         }
     }
@@ -720,6 +1108,7 @@ impl Node {
     /// CONE registrants keep their guardian mappings alive every τ_nat (App D §D.4.14).
     pub(super) fn nat_timers(&mut self) {
         self.reflection_timer();
+        self.local_timers();
         // WHY: The uptime criterion flips RELAY_CAPABLE on after the first
         //      registration. The guardians must hold the new bit to name us.
         let capable = self.relay_capable();
@@ -1139,6 +1528,29 @@ impl Node {
 
     /// When the wait for a second reflection ends, if a wait is active.
     pub(super) fn nat_next_timer(&self) -> Option<Instant> {
-        self.nat.reflection_deadline
+        let hold = self
+            .nat
+            .local_held
+            .values()
+            .map(|(since, _)| *since + LOCAL_HOLD)
+            .chain(
+                self.nat
+                    .local_paths
+                    .values()
+                    .filter(|p| !p.confirmed)
+                    .map(|p| {
+                        p.since
+                            + if p.retried {
+                                LOCAL_UNCONFIRMED
+                            } else {
+                                LOCAL_RETRY
+                            }
+                    }),
+            )
+            .min();
+        match (self.nat.reflection_deadline, hold) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }

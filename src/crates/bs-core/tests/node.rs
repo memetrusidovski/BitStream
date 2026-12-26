@@ -1875,6 +1875,7 @@ fn forwarded_punch_is_answered_for_a_referrer_only() {
             ),
             requester,
             stream_id,
+            local: None,
         }))
     };
     let pings_to_victim = |h: &Harness| {

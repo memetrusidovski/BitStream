@@ -576,6 +576,7 @@ impl Node {
             FindResult::Nodes(v) => (v, None),
             FindResult::Value(s) => (Vec::new(), Some(*s)),
         };
+        self.note_local_peers(&nodes, from);
         // The responder answered: it is reachable and belongs in the table.
         let mut responder_rec = self.dht.lookups[idx].outstanding_record(from);
         let learned = self.dht.lookups[idx]

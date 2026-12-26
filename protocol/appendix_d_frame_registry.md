@@ -215,11 +215,13 @@ The canonical layout and field semantics are in Ch5 §5.2.3. One receipt per **s
 ### D.4.14 PUNCH_REQUEST (0x1C)
 ```text
 Request form  (requester → referrer, plain UDP or the requester's QUIC control stream):
-[Header][Validation Block 152B if plain UDP][Target NodeID 32B][StreamID 32B]
+[Header][Validation Block 152B if plain UDP][Target NodeID 32B][StreamID 32B][Local Address 7/19B, optional]
 
 Forward form  (referrer → target, plain UDP with the referrer's validation block, or the referrer's QUIC control stream to the target):
-[Header][Validation Block 152B if plain UDP][Requester PeerRecord 42/54B][StreamID 32B]
+[Header][Validation Block 152B if plain UDP][Requester PeerRecord 42/54B][StreamID 32B][Local Address 7/19B, optional]
 ```
+`Local Address` is `[AddrFamily 1B][IP 4/16B][Port 2B]`. A requester appends it only for a target behind its own NAT, and the signature of the validation block covers it. Ch6 §6.2.3 gives the rules for the requester, the referrer and the target.
+
 A joiner that wants to `PROBE` a `CONE`-reachability candidate (Ch2 §2.3.3 `Flags`) sends the request form to the **referrer** — the guardian whose `GET_PEERS` response named the candidate, or the gossip neighbour whose `SHUFFLE`/`GOSSIP_EXCHANGE` did. The referrer builds the requester's Peer Record from the **observed** source address of the request (never from a self-declared field) and forwards it to the target. A gossip referrer reaches the target over its open session. A guardian reaches it only through the UDP mapping the target's own traffic to the guardian opened, and **a `CONE` registrant must keep that mapping alive**: it sends a `PING` (§D.4.1) to every guardian it registered with every $\tau_{\text{nat}} = 25$ s (Ch2 §2.3.2). The target sends a `PING` to the requester's address, opening its NAT mapping; the requester's `PROBE` that follows within $1$ s then passes. Cost: one extra round-trip for `CONE` parents, none for `PUBLIC`. `SYMMETRIC` targets are never probed (Ch1 §1.2.5). A requester whose `PROBE` times out after a guardian-forwarded punch retries once through a gossip referrer if it has one for that target, and otherwise marks the record *unpunchable* locally for one registration period so the next round does not repeat the timeout. This is the "gossip signaling path" of Ch6 §6.2.1, made concrete.
 
 ### D.4.16 MANIFEST_REQUEST (0x1D)

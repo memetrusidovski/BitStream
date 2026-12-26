@@ -479,7 +479,30 @@ impl Node {
 
     /// Drain the next output.
     pub fn poll_output(&mut self) -> Option<Output> {
-        self.out.pop_front()
+        // RULE: The node logic names a peer behind our NAT by its public address.
+        //       The transport reaches it at its local address (Ch6 §6.2.3).
+        let o = loop {
+            let o = self.out.pop_front()?;
+            if let Some(o) = self.local_hold(o) {
+                break o;
+            }
+        };
+        Some(match o {
+            Output::Send {
+                to,
+                channel,
+                frame,
+                not_before,
+            } => Output::Send {
+                to: self.local_route(to),
+                channel,
+                frame,
+                not_before,
+            },
+            Output::OpenSession(a) => Output::OpenSession(self.local_route(a)),
+            Output::CloseSession(a) => Output::CloseSession(self.local_route(a)),
+            o => o,
+        })
     }
 
     /// When the driver must next call `handle(Input::Tick)`.
@@ -531,6 +554,34 @@ impl Node {
         if self.state == Lifecycle::Terminated {
             return;
         }
+        let input = match input {
+            Input::Frame {
+                from,
+                channel,
+                frame,
+            } => Input::Frame {
+                from: self.local_inbound(from, &frame),
+                channel,
+                frame,
+            },
+            Input::SessionOpened {
+                peer,
+                node_id,
+                session_key,
+            } => Input::SessionOpened {
+                peer: self.local_canonical(peer),
+                node_id,
+                session_key,
+            },
+            Input::SessionClosed { peer } => Input::SessionClosed {
+                peer: self.local_canonical(peer),
+            },
+            Input::RttSample { peer, rtt } => Input::RttSample {
+                peer: self.local_canonical(peer),
+                rtt,
+            },
+            i => i,
+        };
         match input {
             Input::Cmd(cmd) => self.handle_cmd(cmd),
             Input::SessionOpened {

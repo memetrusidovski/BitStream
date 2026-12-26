@@ -62,6 +62,7 @@ The `internet_*.toml` gates model paths the LAN gates never see.
 |---|---|
 | `internet_nat_detect` | Viewers that detect their reachability on a network that translates addresses |
 | `two_observed_addresses` | Viewers that LAN peers observe at one address and far peers at another |
+| `one_nat` | Thirty viewers behind one NAT that does not hairpin; they reach each other over local paths |
 | `internet_high_rtt` | Three regions, 150 to 300 ms between regions, a relay kill at 40 s |
 | `internet_far_swarm` | Every pair 200 to 300 ms apart, a relay kill at 40 s |
 | `internet_rtt_step` | Every path three times longer from 40 s |
@@ -84,6 +85,8 @@ subnet = 3               # put the group in one private /24; omit for a /24 per 
 lan_subnet = 3           # give each viewer a second address in the /24 of `subnet = 3`;
                          # nodes in that /24 observe and reach the viewer there, every
                          # other node at a translated address
+shared_nat = true        # with `lan_subnet`: one translated IP for the group, a port per
+                         # viewer, as behind one NAT
 
 [publisher]
 subnet = 3               # put the publisher in the same /24

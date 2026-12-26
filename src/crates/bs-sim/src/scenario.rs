@@ -210,6 +210,9 @@ pub struct ViewerGroup {
     /// Nodes in that /24 observe and reach the viewer there. Every other node
     /// observes and reaches the viewer at a translated address.
     pub lan_subnet: Option<u8>,
+    /// With `lan_subnet`: the translated addresses of the group share one IP and
+    /// differ by port, as behind one NAT. Not for a `symmetric` group.
+    pub shared_nat: bool,
 }
 impl Default for ViewerGroup {
     fn default() -> Self {
@@ -231,6 +234,7 @@ impl Default for ViewerGroup {
             detect: false,
             subnet: None,
             lan_subnet: None,
+            shared_nat: false,
         }
     }
 }

@@ -728,22 +728,34 @@ fn discovery() -> BoxedStrategy<Frame> {
                     })
                 }
             ),
-        (arb_vb(), arb_node_id(), arb_stream_id()).prop_map(|(validation, target, stream_id)| {
-            Frame::PunchRequest(PunchFrame::Request(PunchRequest {
-                validation,
-                target,
-                stream_id,
-            }))
-        }),
-        (arb_vb(), arb_peer_record(), arb_stream_id()).prop_map(
-            |(validation, requester, stream_id)| {
+        (
+            arb_vb(),
+            arb_node_id(),
+            arb_stream_id(),
+            proptest::option::of(arb_addr())
+        )
+            .prop_map(|(validation, target, stream_id, local)| {
+                Frame::PunchRequest(PunchFrame::Request(PunchRequest {
+                    validation,
+                    target,
+                    stream_id,
+                    local,
+                }))
+            }),
+        (
+            arb_vb(),
+            arb_peer_record(),
+            arb_stream_id(),
+            proptest::option::of(arb_addr())
+        )
+            .prop_map(|(validation, requester, stream_id, local)| {
                 Frame::PunchRequest(PunchFrame::Forward(PunchForward {
                     validation,
                     requester,
                     stream_id,
+                    local,
                 }))
-            }
-        ),
+            }),
     ]
     .boxed()
 }

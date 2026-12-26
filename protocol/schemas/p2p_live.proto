@@ -195,6 +195,8 @@ message PunchRequest {
   bytes target_node_id = 2;              // request form
   PeerRecord requester = 3;              // forward form — built by the referrer from the OBSERVED address
   bytes stream_id = 4;
+  bytes local_ip_address = 5;            // optional, Ch6 §6.2.3: the requester's local address, 4 or 16 B
+  uint32 local_port = 6;
 }
 
 // ----------------------------------------------------------------------------

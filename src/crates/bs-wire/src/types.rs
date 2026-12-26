@@ -405,11 +405,15 @@ impl WireAddr {
     pub const FAMILY_V4: u8 = 0x04;
     /// Family code for IPv6.
     pub const FAMILY_V6: u8 = 0x06;
+    /// Encoded length of an IPv4 address, in bytes.
+    pub const V4_LEN: usize = 7;
+    /// Encoded length of an IPv6 address, in bytes.
+    pub const V6_LEN: usize = 19;
     /// Encoded length for this family.
     pub fn wire_len(&self) -> usize {
         match self.0 {
-            SocketAddr::V4(_) => 7,
-            SocketAddr::V6(_) => 19,
+            SocketAddr::V4(_) => Self::V4_LEN,
+            SocketAddr::V6(_) => Self::V6_LEN,
         }
     }
 }

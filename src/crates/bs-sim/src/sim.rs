@@ -212,6 +212,14 @@ fn subnet_addr_for(subnet: u8, i: usize) -> SocketAddr {
     )
 }
 
+/// The translated address of node `i` behind the one NAT of LAN `subnet`.
+fn shared_nat_addr_for(subnet: u8, i: usize) -> SocketAddr {
+    SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(10, 201, subnet, 1)),
+        20_000 + (i % 40_000) as u16,
+    )
+}
+
 /// The address a detecting viewer behind a NAT starts with.
 fn private_addr_for(i: usize) -> SocketAddr {
     let i = i as u32 + 1;
@@ -452,9 +460,10 @@ impl Sim {
     ) {
         for _ in 0..g.count {
             let idx = self.nodes.len();
-            let addr = match g.subnet {
-                Some(s) => subnet_addr_for(s, idx),
-                None => addr_for(idx),
+            let addr = match (g.subnet, g.lan_subnet) {
+                (_, Some(l)) if g.shared_nat => shared_nat_addr_for(l, idx),
+                (Some(s), _) => subnet_addr_for(s, idx),
+                (None, _) => addr_for(idx),
             };
             let upload = rng
                 .random_range(g.upload_kbps.min..=g.upload_kbps.max)

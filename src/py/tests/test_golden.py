@@ -25,7 +25,7 @@ def decode(v):
 
 
 def test_every_vector_decodes(vectors):
-    assert len(vectors) == 41
+    assert len(vectors) == 43
     for v in vectors.values():
         decode(v)
 

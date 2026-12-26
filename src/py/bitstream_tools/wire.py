@@ -484,15 +484,18 @@ def decode_payload(ft: int, payload: bytes) -> dict[str, Any]:
         c.skip(2)
         out["signature"] = c.take(64)
     elif name == "PUNCH_REQUEST":
-        # App D sec. D.4.14: request [VB][Target 32][StreamID 32]; forward [VB][PeerRecord][StreamID 32]
+        # App D sec. D.4.14: request [VB][Target 32][StreamID 32]; forward
+        # [VB][PeerRecord][StreamID 32]. Both end with an optional local address.
         out["validation"] = decode_validation_block(c)
-        if len(payload) == VALIDATION_BLOCK_LEN + 64:
+        # INVARIANT: No forward form has one of these lengths.
+        if len(payload) - VALIDATION_BLOCK_LEN in (64, 64 + 7, 64 + 19):
             out["form"] = "request"
             out["target"] = c.take(32)
         else:
             out["form"] = "forward"
             out["requester"] = decode_peer_record(c)
         out["stream_id"] = c.take(32)
+        out["local"] = decode_addr(c) if c.remaining() else None
     elif name == "RELAY_PROPOSAL":
         # Ch6 sec. 6.3.3: [Target 32][TargetPort 2][TreeID 1][BindFlags 1]
         out["target"] = c.take(32)

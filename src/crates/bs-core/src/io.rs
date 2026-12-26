@@ -150,6 +150,13 @@ pub enum Event {
         /// New state.
         to: Lifecycle,
     },
+    /// A local path to a peer behind our NAT is bound (Ch6 §6.2.3).
+    LocalPathBound {
+        /// Public address of the peer.
+        peer: PeerAddr,
+        /// Local address the transport uses.
+        local: PeerAddr,
+    },
     /// Parent attached in a tree.
     ParentAttached {
         /// Tree.

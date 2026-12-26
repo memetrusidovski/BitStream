@@ -9,11 +9,11 @@ use bytes::{Buf, BufMut};
 use crate::codec::{get_u16, get_u8, put_reserved, skip_reserved, Decode, Encode};
 use crate::error::{Result, WireError};
 use crate::records::PeerRecord;
-use crate::types::{NodeId, StreamId, TreeId};
+use crate::types::{NodeId, StreamId, TreeId, WireAddr};
 use crate::validation::ValidationBlock;
 
 /// PUNCH_REQUEST request form, requester to referrer:
-/// `[Validation Block][Target NodeID 32][StreamID 32]`.
+/// `[Validation Block][Target NodeID 32][StreamID 32][Local Address 7/19, optional]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PunchRequest {
     /// Requester's validation block.
@@ -22,19 +22,32 @@ pub struct PunchRequest {
     pub target: NodeId,
     /// Stream.
     pub stream_id: StreamId,
+    /// Local address of the requester, for a target behind the same NAT (Ch6 §6.2.3).
+    pub local: Option<WireAddr>,
 }
 impl PunchRequest {
-    /// Encoded length.
+    /// Encoded length without a local address.
     pub const LEN: usize = ValidationBlock::LEN + 64;
+
+    /// Whether a payload of `len` bytes is a request form.
+    fn is_len(len: usize) -> bool {
+        // INVARIANT: No forward form has one of these lengths.
+        [0, WireAddr::V4_LEN, WireAddr::V6_LEN]
+            .iter()
+            .any(|l| len == Self::LEN + l)
+    }
 }
 impl Encode for PunchRequest {
     fn encoded_len(&self) -> usize {
-        Self::LEN
+        Self::LEN + self.local.map(|a| a.encoded_len()).unwrap_or(0)
     }
     fn encode<B: BufMut>(&self, buf: &mut B) {
         self.validation.encode(buf);
         self.target.encode(buf);
         self.stream_id.encode(buf);
+        if let Some(a) = &self.local {
+            a.encode(buf);
+        }
     }
 }
 impl Decode for PunchRequest {
@@ -43,12 +56,22 @@ impl Decode for PunchRequest {
             validation: ValidationBlock::decode(buf)?,
             target: NodeId::decode(buf)?,
             stream_id: StreamId::decode(buf)?,
+            local: decode_local(buf)?,
         })
     }
 }
 
+/// Decode the optional local address that ends both forms of PUNCH_REQUEST.
+fn decode_local<B: Buf>(buf: &mut B) -> Result<Option<WireAddr>> {
+    if buf.has_remaining() {
+        Ok(Some(WireAddr::decode(buf)?))
+    } else {
+        Ok(None)
+    }
+}
+
 /// PUNCH_REQUEST forward form, referrer to target:
-/// `[Validation Block][Requester PeerRecord 42/54][StreamID 32]`.
+/// `[Validation Block][Requester PeerRecord 42/54][StreamID 32][Local Address 7/19, optional]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PunchForward {
     /// Referrer's validation block.
@@ -57,15 +80,24 @@ pub struct PunchForward {
     pub requester: PeerRecord,
     /// Stream.
     pub stream_id: StreamId,
+    /// Local address of the requester, if the referrer observes one public IP
+    /// for the requester and the target (Ch6 §6.2.3).
+    pub local: Option<WireAddr>,
 }
 impl Encode for PunchForward {
     fn encoded_len(&self) -> usize {
-        ValidationBlock::LEN + self.requester.encoded_len() + 32
+        ValidationBlock::LEN
+            + self.requester.encoded_len()
+            + 32
+            + self.local.map(|a| a.encoded_len()).unwrap_or(0)
     }
     fn encode<B: BufMut>(&self, buf: &mut B) {
         self.validation.encode(buf);
         self.requester.encode(buf);
         self.stream_id.encode(buf);
+        if let Some(a) = &self.local {
+            a.encode(buf);
+        }
     }
 }
 impl Decode for PunchForward {
@@ -74,6 +106,7 @@ impl Decode for PunchForward {
             validation: ValidationBlock::decode(buf)?,
             requester: PeerRecord::decode(buf)?,
             stream_id: StreamId::decode(buf)?,
+            local: decode_local(buf)?,
         })
     }
 }
@@ -89,7 +122,7 @@ pub enum PunchFrame {
 impl PunchFrame {
     /// Decode from a complete payload.
     pub fn from_payload(p: &[u8]) -> Result<Self> {
-        if p.len() == PunchRequest::LEN {
+        if PunchRequest::is_len(p.len()) {
             Ok(PunchFrame::Request(PunchRequest::from_slice_exact(p)?))
         } else {
             Ok(PunchFrame::Forward(PunchForward::from_slice_exact(p)?))

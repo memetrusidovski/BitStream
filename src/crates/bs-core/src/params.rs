@@ -41,6 +41,11 @@ pub struct Params {
     pub tau_ttl: Duration,
     /// Probe timeout during parent selection.
     pub probe_timeout: Duration,
+    /// Whether the node tells a referrer its local address to reach a peer behind
+    /// the same NAT (Ch6 §6.2.3).
+    pub local_path: bool,
+    /// A local path with no frame from the peer for this long is dropped.
+    pub tau_local: Duration,
     /// Failed join rounds before a layer is shed.
     pub shed_after_failed_rounds: u32,
     /// Consecutive join rounds a WARMING candidate may exempt from the shed
@@ -229,6 +234,8 @@ impl Default for Params {
             start_buffer_chunks: 4,
             tau_ttl: Duration::from_secs(180),
             probe_timeout: Duration::from_millis(200),
+            local_path: true,
+            tau_local: Duration::from_secs(60),
             shed_after_failed_rounds: 2,
             warming_exempt_rounds: 4,
             shed_hysteresis: Duration::from_secs(10),

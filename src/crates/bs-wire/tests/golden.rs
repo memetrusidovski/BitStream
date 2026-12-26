@@ -681,6 +681,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Frame)> {
                 validation: vb(0x50),
                 target: NodeId([0x51; 32]),
                 stream_id: StreamId([0x52; 32]),
+                local: None,
             })),
         ),
         (
@@ -701,6 +702,44 @@ fn fixtures() -> Vec<(&'static str, &'static str, Frame)> {
                     addr: WireAddr(SocketAddr::new(Ipv4Addr::new(192, 0, 2, 84).into(), 4084)),
                 },
                 stream_id: StreamId([0x52; 32]),
+                local: None,
+            })),
+        ),
+        (
+            "punch_request_local",
+            "App D §D.4.14",
+            Frame::PunchRequest(PunchFrame::Request(PunchRequest {
+                validation: vb(0x55),
+                target: NodeId([0x56; 32]),
+                stream_id: StreamId([0x57; 32]),
+                local: Some(WireAddr(SocketAddr::new(
+                    Ipv4Addr::new(10, 0, 0, 85).into(),
+                    4085,
+                ))),
+            })),
+        ),
+        (
+            "punch_forward_local",
+            "App D §D.4.14",
+            Frame::PunchRequest(PunchFrame::Forward(PunchForward {
+                validation: vb(0x58),
+                requester: PeerRecord {
+                    node_id: NodeId([0x59; 32]),
+                    node_class: NodeClass::Relay,
+                    assigned_trees: TreeSet(0b0000_0010),
+                    flags: PeerFlags {
+                        reachability: Reachability::Cone,
+                        relay_capable: false,
+                        source: false,
+                        source_ingress: false,
+                    },
+                    addr: WireAddr(SocketAddr::new(Ipv4Addr::new(192, 0, 2, 89).into(), 4089)),
+                },
+                stream_id: StreamId([0x5a; 32]),
+                local: Some(WireAddr(SocketAddr::new(
+                    Ipv4Addr::new(10, 0, 0, 89).into(),
+                    4089,
+                ))),
             })),
         ),
         (

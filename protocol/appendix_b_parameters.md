@@ -27,6 +27,8 @@ To ensure uniform behavior across different implementations, the protocol define
 | Starved-count window | $10$ | s | Guardian window for counting distinct `GET_PEERS` senders and, per tree, those with a starved bit (Ch2 §2.3.3); `StarvedCount` and `QueryCount` are never scaled by $2^{s}$ |
 | Pool re-query interval | $30$ | s | Minimum interval between `GET_PEERS` re-queries for one thin per-tree pool (Ch2 §2.3.2) |
 | Punch validity | $1$ | s | Window after a `PUNCH_REQUEST` in which the requester's `PROBE` is expected (App D §D.4.14) |
+| $\tau_{\text{local}}$ | $60$ | s | A node drops a confirmed local path after this time without a frame from the peer; an unconfirmed path lasts $2$ s; at most $64$ paths (Ch6 §6.2.3) |
+| Local hold | $300$ | ms | Longest wait of a first frame for the local path of its peer, at most $8$ items per peer (Ch6 §6.2.3 rule 8) |
 | Re-attach | $\approx 1$–$2$ | RTT | QUIC handshake plus `NEIGHBOR`/`ACCEPTED` to a passive-set standby; $1$ RTT with a 0-RTT resumption ticket (Ch3 §3.3.1) |
 | Direct shuffle reply | $\tau_{\text{sched}}$ | ms | A `SHUFFLE` with `TTL = 0` over an open session is answered with a `GOSSIP_EXCHANGE` within this time (Ch3 §3.2.1) |
 | `NEIGHBOR` reply | $\tau_{\text{sched}}$ | ms | Every `NEIGHBOR` is answered within this time with `ACCEPTED` or `DISCONNECT(TreeID, REJECTED_*)`; silence past $\tau_{\text{sched}} + RTT$ means unreachable (App D §D.4.3b) |
