@@ -1,0 +1,55 @@
+# Free riders, two waves of relays that poison blocks, a crash of 30 % of relays
+# and 2 % loss. Not a gate: the limits are a first estimate.
+seed = 1
+duration_s = 150.0
+forest_size = 3
+[publisher]
+upload_kbps = 50000
+[[viewers]]
+label = "honest"
+count = 110
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+join_s = { min = 1.0, max = 20.0 }
+nat = "cone"
+detect = true
+[[viewers]]
+label = "riders"
+count = 25
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+join_s = { min = 1.0, max = 20.0 }
+behaviour = "freeloader"
+[[viewers]]
+label = "leaves"
+count = 20
+class = "leaf"
+upload_kbps = { min = 1000.0, max = 3000.0 }
+top_layer = 1
+join_s = { min = 5.0, max = 20.0 }
+[[events]]
+kind = "poison"
+at_s = 40.0
+fraction = 0.1
+[[events]]
+kind = "kill_fraction"
+at_s = 60.0
+fraction = 0.3
+class = "relay"
+[[events]]
+kind = "poison"
+at_s = 90.0
+fraction = 0.1
+[[events]]
+kind = "set_loss"
+at_s = 110.0
+loss = 0.02
+[network]
+regions = 2
+[kpis]
+psr_max = 0.3
+sjl_mean_max_s = 6.0
+sjl_p95_max_s = 10.0
+active_fraction_min = 0.75
+repair_median_max_s = 3.0
+repair_p95_max_s = 10.0

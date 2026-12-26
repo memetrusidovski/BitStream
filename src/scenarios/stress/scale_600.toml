@@ -1,0 +1,34 @@
+# 600 viewers join in 30 s and 20 % of relays crash at 70 s. Not a gate: the
+# limits are a first estimate.
+seed = 1
+duration_s = 120.0
+forest_size = 3
+[publisher]
+upload_kbps = 50000
+[[viewers]]
+label = "relays"
+count = 450
+class = "relay"
+upload_kbps = { min = 8000.0, max = 30000.0 }
+join_s = { min = 1.0, max = 30.0 }
+[[viewers]]
+label = "leaves"
+count = 150
+class = "leaf"
+upload_kbps = { min = 1000.0, max = 3000.0 }
+top_layer = 1
+join_s = { min = 5.0, max = 30.0 }
+[[events]]
+kind = "kill_fraction"
+at_s = 70.0
+fraction = 0.2
+class = "relay"
+[network]
+regions = 4
+[kpis]
+psr_max = 0.02
+sjl_mean_max_s = 6.0
+sjl_p95_max_s = 10.0
+active_fraction_min = 0.95
+repair_median_max_s = 3.0
+repair_p95_max_s = 10.0

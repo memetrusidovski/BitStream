@@ -1,0 +1,96 @@
+# About 300 viewers with mixed uplinks and NAT classes. Viewers leave, a late burst
+# joins, 5 % of relays poison blocks, loss rises, every path doubles and 20 % of
+# relays crash. Not a gate: the limits are a first estimate.
+seed = 1
+duration_s = 240.0
+forest_size = 3
+[publisher]
+upload_kbps = 30000
+[[viewers]]
+label = "big"
+count = 12
+class = "relay"
+upload_kbps = { min = 50000.0, max = 100000.0 }
+join_s = { min = 1.0, max = 40.0 }
+[[viewers]]
+label = "home_public"
+count = 60
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+join_s = { min = 1.0, max = 60.0 }
+detect = true
+[[viewers]]
+label = "home_cone"
+count = 90
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+join_s = { min = 1.0, max = 60.0 }
+nat = "cone"
+detect = true
+[[viewers]]
+label = "casual"
+count = 40
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+join_s = { min = 10.0, max = 60.0 }
+leave_s = { min = 80.0, max = 200.0 }
+nat = "cone"
+detect = true
+[[viewers]]
+label = "phones"
+count = 40
+class = "leaf"
+upload_kbps = { min = 1000.0, max = 3000.0 }
+top_layer = 1
+join_s = { min = 5.0, max = 60.0 }
+nat = "symmetric"
+detect = true
+[[viewers]]
+label = "slow_down"
+count = 15
+class = "relay"
+upload_kbps = { min = 8000.0, max = 12000.0 }
+download_kbps = 5000.0
+join_s = { min = 5.0, max = 60.0 }
+[[events]]
+kind = "kill_fraction"
+at_s = 70.0
+fraction = 0.1
+[[events]]
+kind = "join_burst"
+at_s = 90.0
+[events.group]
+label = "late"
+count = 40
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+join_s = { min = 0.0, max = 5.0 }
+nat = "cone"
+detect = true
+[[events]]
+kind = "poison"
+at_s = 120.0
+fraction = 0.05
+[[events]]
+kind = "set_loss"
+at_s = 150.0
+loss = 0.01
+[[events]]
+kind = "set_rtt"
+at_s = 180.0
+scale = 2.0
+[[events]]
+kind = "kill_fraction"
+at_s = 200.0
+fraction = 0.2
+class = "relay"
+[network]
+regions = 3
+loss = 0.002
+[kpis]
+psr_max = 0.05
+sjl_mean_max_s = 6.0
+sjl_p95_max_s = 10.0
+active_fraction_min = 0.9
+repair_median_max_s = 3.0
+repair_p95_max_s = 10.0
