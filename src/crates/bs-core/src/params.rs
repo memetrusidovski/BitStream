@@ -35,6 +35,8 @@ pub struct Params {
     pub tau_drain_segments: u32,
     /// τ_retain: seconds of verified segments kept for late joiners.
     pub tau_retain: Duration,
+    /// Chunks that must be buffered past the first chunk before playback starts.
+    pub start_buffer_chunks: u8,
     /// τ_ttl: DHT registration TTL.
     pub tau_ttl: Duration,
     /// Probe timeout during parent selection.
@@ -224,6 +226,7 @@ impl Default for Params {
             migration_window_segments: 5,
             tau_drain_segments: 5,
             tau_retain: Duration::from_secs(8),
+            start_buffer_chunks: 4,
             tau_ttl: Duration::from_secs(180),
             probe_timeout: Duration::from_millis(200),
             shed_after_failed_rounds: 2,

@@ -726,6 +726,18 @@ impl SwarmBuffer {
         self.gc_orphans(now);
     }
 
+    /// Whether the base layer of each of the `n` chunks after (seg, chunk) is held.
+    pub fn base_buffered_after(&self, seg: SegmentSeq, chunk: u8, n: u8) -> bool {
+        let per = CHUNKS_PER_SEGMENT as u64;
+        let at = seg.0 as u64 * per + chunk as u64;
+        (1..=n as u64).all(|k| {
+            let i = at + k;
+            self.chunk(SegmentSeq((i / per) as u32), (i % per) as u8)
+                .map(|c| c.layer_complete(0))
+                .unwrap_or(false)
+        })
+    }
+
     /// Whether playout has anchored (first manifest seen).
     pub fn anchored(&self) -> bool {
         self.anchor.is_some()

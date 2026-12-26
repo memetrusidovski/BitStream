@@ -433,6 +433,40 @@ fn playout_timeline() {
     }
 }
 
+/// Ch4 §4.3.1: playback starts at a chunk with a filled buffer behind it. A viewer
+/// that holds early chunks with gaps between them plays the gaps unseen.
+#[test]
+fn playback_starts_on_a_filled_buffer() {
+    let mut h = Harness::new();
+    // One base-layer block of an early chunk in each of the first three segments
+    // never arrives: the push drops it and the publisher serves no PULL.
+    for seg in 1..=3u32 {
+        h.drop_symbols_of
+            .insert((seg, BlockIndex::new(2, 0).unwrap().0));
+    }
+    h.drop_types
+        .insert((addr(1), FrameType::BLOCK_TRANSMISSION));
+    let (_p, v) = pub_and_viewer(&mut h);
+    h.run_for(secs(8.0));
+    let events = h.events(v);
+    let (at, first) = events
+        .iter()
+        .find_map(|(t, e)| match e {
+            Event::FirstChunk { segment, chunk } => Some((*t, (*segment, *chunk))),
+            _ => None,
+        })
+        .expect("first chunk");
+    assert!(
+        first > (3, 2),
+        "playback started inside the gaps, at {first:?}"
+    );
+    let starved_after = events
+        .iter()
+        .filter(|(t, e)| *t >= at && matches!(e, Event::ChunkPlayed { ok: false, .. }))
+        .count();
+    assert_eq!(starved_after, 0, "a chunk starved after playback started");
+}
+
 /// End to end: publisher → relay → leaf. Every layer the leaf and the relay
 /// deliver is byte-identical to what the source emitted.
 #[test]

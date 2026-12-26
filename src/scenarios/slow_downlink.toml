@@ -33,7 +33,8 @@ loss = 0.0
 # A third of the viewers starve until the shed, and the buffer plays out 3 s more.
 psr_max = 0.03
 sjl_mean_max_s = 5.0
-sjl_p95_max_s = 8.0
+# The slow viewers hold playback 2 s for a buffer that their link never fills.
+sjl_p95_max_s = 12.0
 # A parent that stalls on the full link is repaired after the shed frees the link.
 repair_median_max_s = 3.0
 repair_p95_max_s = 6.0

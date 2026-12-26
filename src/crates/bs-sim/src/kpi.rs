@@ -133,6 +133,8 @@ pub struct NodeStats {
     pub backfill_played: u64,
     /// Backfilled chunks complete at their deadline.
     pub backfill_ok: u64,
+    /// Chunks short of the base layer after the first complete chunk, backfill included.
+    pub visible_starved: u64,
     /// PULL_REQUESTs sent.
     pub pulls_sent: u64,
     /// PULL_REQUESTs served.
@@ -310,6 +312,8 @@ impl Kpis {
                 }
                 if *ok {
                     s.played_ok += 1;
+                } else if s.first_chunk_us.is_some() {
+                    s.visible_starved += 1;
                 }
                 if *backfill {
                     s.backfill_played += 1;

@@ -389,10 +389,10 @@ impl Default for KpiThresholds {
             facts_max: Default::default(),
             facts_min: Default::default(),
             psr_max: 0.001,
-            // M1: no late-join backfill yet, so the first frame renders Δ_buffer (3 s)
-            // after the first manifest. M3 (MANIFEST_REQUEST + PULL) targets 1.5 s.
-            sjl_mean_max_s: 3.6,
-            sjl_p95_max_s: 4.5,
+            // WHY: Playback starts on a filled buffer (Ch4 §4.3.1). The first frame
+            //      renders Δ_buffer after the parents attach, about 4 s after the join.
+            sjl_mean_max_s: 4.5,
+            sjl_p95_max_s: 5.5,
             depth_mean_max: 7.0,
             depth_max: 8,
             cdo_max: 0.05,

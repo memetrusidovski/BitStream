@@ -550,6 +550,10 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
     );
     facts.insert("events_logged".into(), serde_json::json!(sim.log.lines));
     facts.insert(
+        "visible_starved".into(),
+        serde_json::json!(k.nodes.iter().map(|n| n.visible_starved).sum::<u64>()),
+    );
+    facts.insert(
         "backfill_played".into(),
         serde_json::json!(k.nodes.iter().map(|n| n.backfill_played).sum::<u64>()),
     );

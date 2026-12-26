@@ -25,8 +25,8 @@ loss = 0.0
 
 [kpis]
 psr_max = 0.001
-sjl_mean_max_s = 3.6
-sjl_p95_max_s = 4.5
+sjl_mean_max_s = 4.5
+sjl_p95_max_s = 5.5
 depth_mean_max = 7.0
 depth_max = 8
 cdo_max = 0.05

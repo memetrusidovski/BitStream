@@ -178,6 +178,8 @@ pub struct Node {
     balance: balance::BalanceState,
     started_at: Option<Instant>,
     first_ok_chunk: bool,
+    /// Chunks played since the first complete chunk, until playback starts.
+    held_chunks: u8,
     manifests_forwarded: HashSet<(u32, u8, PeerAddr)>,
     /// Session peers this node sent a MANIFEST_REQUEST to.
     manifest_asked: BTreeSet<PeerAddr>,
@@ -314,6 +316,7 @@ impl Node {
             balance: balance::BalanceState::default(),
             started_at: None,
             first_ok_chunk: false,
+            held_chunks: 0,
             manifests_forwarded: HashSet::new(),
             manifest_asked: BTreeSet::new(),
             seat_asked: BTreeMap::new(),
@@ -3598,7 +3601,24 @@ impl Node {
                     backfill: p.backfill
                         || !self.is_steady_chunk(p.chunk.segment, p.chunk.chunk_index),
                 });
-                if ok && !self.first_ok_chunk {
+                // WHY: A joiner often holds one early chunk and lacks the chunks made
+                //      before its parents attached. Playback that starts on the early
+                //      chunk stalls at once (Ch4 §4.3.1).
+                let buffered = self.swarm.base_buffered_after(
+                    SegmentSeq(seg),
+                    c,
+                    self.params.start_buffer_chunks,
+                );
+                // TRADEOFF: A viewer on a poor link never fills the buffer. Playback
+                //           with stalls serves that viewer better than no playback.
+                //           The hold ends a fixed count of chunks after the first
+                //           complete chunk.
+                if !self.first_ok_chunk && (ok || self.held_chunks > 0) {
+                    self.held_chunks = self.held_chunks.saturating_add(1);
+                }
+                let waited = self.held_chunks > 2 * self.params.start_buffer_chunks;
+                // RULE: A stream that ended fills no buffer. Do not hold its last chunks.
+                if ok && !self.first_ok_chunk && (buffered || waited || self.ending) {
                     self.first_ok_chunk = true;
                     self.emit(Event::FirstChunk {
                         segment: seg,

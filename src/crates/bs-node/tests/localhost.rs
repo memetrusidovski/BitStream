@@ -158,15 +158,15 @@ async fn handle_reports_player_address_status_and_bootstrap_errors() {
         loop {
             status.changed().await.unwrap();
             let s = status.borrow().clone();
-            if s.played > 0 {
+            if s.first_chunk_s.is_some() {
                 break s;
             }
         }
     })
     .await
-    .expect("the viewer played a chunk");
+    .expect("the viewer started playback");
     assert_eq!(played.layers, 3, "{played:?}");
-    assert!(played.first_chunk_s.is_some(), "{played:?}");
+    assert!(played.played > 0, "{played:?}");
     assert!(played.last_error.is_none(), "{played:?}");
 
     // A bootstrap that nobody listens on: discovery gets no answer and the viewer

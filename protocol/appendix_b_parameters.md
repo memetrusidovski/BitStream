@@ -67,6 +67,7 @@ To ensure uniform behavior across different implementations, the protocol define
 | TreeState | `SERVING`/`WARMING`/`UNPARENTED` | 2 bits | Per-tree state in `PROBE_RESPONSE.Flags` bits 5–6; only `WARMING` exempts a join round from the shed rule (Ch1 §1.2.2, App D §D.4.7) |
 | First segment | $1$ | seq | `SegmentSeq` $0$ is never emitted, so a zero live edge or effective segment means *none* (App D §D.4.8) |
 | $\Delta_{\text{buffer}}$ | $3.0$ | s | Playout deadline behind the received live edge (Ch4 §4.3.1) |
+| $N_{\text{start}}$ | $4$ | chunks | Base-layer chunks buffered past the first chunk before playback starts (Ch4 §4.3.1) |
 | $W_{\text{pull}}$ | $\text{clamp}(\tau_{\text{evict}}^{\max} + 6\,SRTT^{\max},\ 1.5,\ 2.0)$ | s | Width of the PULL zone at the old end of the buffer, over the peer's current parent paths; the PUSH zone is the remainder (Ch4 §4.3.1) |
 | $\tau_{\text{retain}}$ | $8$ | s | Verified segments and manifests a peer retains to bootstrap late joiners (Ch4 §4.3.1); also the manifest acceptance window below the live edge (Ch7 §7.1.2) |
 | Manifest lookahead | $2$ | segments | Manifests claiming a segment further ahead of the observed live edge are dropped (Ch7 §7.1.2) |

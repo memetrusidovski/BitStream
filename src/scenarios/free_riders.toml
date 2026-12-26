@@ -34,7 +34,7 @@ regions = 2
 # Whole-swarm figures include the riders, whose starvation and non-activation are the
 # punishment working; the honest group is gated through the facts below.
 psr_max = 0.30
-sjl_mean_max_s = 3.6
+sjl_mean_max_s = 4.5
 sjl_p95_max_s = 5.0
 active_fraction_min = 0.75
 repair_p95_max_s = 10.0
