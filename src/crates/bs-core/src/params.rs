@@ -111,6 +111,9 @@ pub struct Params {
     pub rank_preempt_margin: f64,
     /// A verified RANK_PROOF stands for this long at the verifier.
     pub rank_proof_ttl: Duration,
+    /// Time a new relay of an enhancement tree has to prove a rank before rank
+    /// preemption can take it (Ch1 §1.2.2 case 2).
+    pub relay_proof_grace: Duration,
     /// Collusion detection is suppressed below this swarm size (App B: 20).
     pub n_collusion: u32,
     /// Receipts in both directions within this window form a symmetric pair (60 s).
@@ -265,6 +268,7 @@ impl Default for Params {
             rank_window_segments: 60,
             rank_preempt_margin: 1.25,
             rank_proof_ttl: Duration::from_secs(10),
+            relay_proof_grace: Duration::from_secs(10),
             n_collusion: 20,
             symmetry_window: Duration::from_secs(60),
             symmetry_tolerance: 0.1,

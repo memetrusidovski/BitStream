@@ -63,6 +63,7 @@ The `internet_*.toml` gates model paths the LAN gates never see.
 | `internet_nat_detect` | Viewers that detect their reachability on a network that translates addresses |
 | `two_observed_addresses` | Viewers that LAN peers observe at one address and far peers at another |
 | `one_nat` | Thirty viewers behind one NAT that does not hairpin; they reach each other over local paths |
+| `home_uplinks` | Eighty viewers on 12 Mbps uplinks join in two waves behind a 20 Mbps publisher; trees grow several levels at once and the top-layer tree hangs off one slot |
 | `internet_high_rtt` | Three regions, 150 to 300 ms between regions, a relay kill at 40 s |
 | `internet_far_swarm` | Every pair 200 to 300 ms apart, a relay kill at 40 s |
 | `internet_rtt_step` | Every path three times longer from 40 s |
@@ -99,3 +100,21 @@ scale = 3.0
 
 A `symmetric` viewer with `detect = true` shows each peer a different source port.
 Only that peer reaches the viewer through that port.
+
+## Stress scenarios
+
+`stress/*.toml` combine several faults in one run. They take 2 to 14 minutes per
+seed, so `scripts/check.sh` does not run them. Run one by hand:
+
+```bash
+cargo build -p bs-sim --profile sim
+target/sim/bs-sim run scenarios/stress/evening_mix.toml --seed 1 --no-halt --no-events -q --out results/stress/evening_mix_1
+```
+
+| Scenario | What it combines |
+|---|---|
+| `evening_mix` | About 300 viewers with mixed uplinks and NAT classes, departures, a late burst, poisoned blocks, loss, a route change and a relay crash |
+| `long_soak` | Ten minutes of crashes and joins with forest resize on |
+| `hostile` | Free riders, two poison waves, a crash of 30 % of relays and 2 % loss |
+| `scale_600` | 600 viewers and a crash of 20 % of relays |
+

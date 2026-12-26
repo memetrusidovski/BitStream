@@ -401,9 +401,11 @@ impl Node {
                 rttvar: Duration::from_millis(25),
                 attached_at: self.now,
                 first_block_at: None,
+                block_verified: false,
                 pending: false,
                 rejected_blocks: 0,
                 attached_as_repair: false,
+                rank_shown: false,
             });
             t.depth = 0;
         }

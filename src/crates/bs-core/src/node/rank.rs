@@ -142,6 +142,13 @@ impl Node {
             Ok(rank) => {
                 self.rank.proofs_verified += 1;
                 self.rank.verified.insert(from, (rank, self.now));
+                // RULE: A child can prove a newer rank after admission (Ch1 §1.2.2
+                //       case 2). The parent then uses the newer rank.
+                for t in &mut self.trees {
+                    if let Some(c) = t.children.get_mut(&from) {
+                        c.rank = rank;
+                    }
+                }
                 let sampled: Vec<ProofOfUpload> = proof
                     .pairs
                     .iter()
@@ -342,19 +349,47 @@ impl Node {
         );
     }
 
-    /// Lowest-ranked child of `tree` that is not draining, with its rank.
-    pub(super) fn weakest_child(&self, tree: TreeId) -> Option<(PeerAddr, NodeId, f64)> {
-        self.trees
-            .get(tree.index())?
-            .children
-            .values()
-            .filter(|c| c.draining_until.is_none())
-            .min_by(|a, b| {
-                a.rank
-                    .partial_cmp(&b.rank)
-                    .unwrap()
-                    .then(b.admitted_at.cmp(&a.admitted_at))
+    /// Send a RANK_PROOF to each enhancement-tree parent that holds none from us.
+    ///
+    /// WHY: A relay that joins with rank 0 earns a rank from its first children.
+    ///      Without the proof its parent can preempt it, and its children lose the
+    ///      tree with it (Ch1 §1.2.2 case 2).
+    pub(super) fn show_rank_to_parents(&mut self) {
+        if self.rank() <= 0.0 {
+            return;
+        }
+        let owed: Vec<(TreeId, PeerAddr)> = self
+            .trees
+            .iter()
+            .filter_map(|t| {
+                let p = t.parent.as_ref()?;
+                (!p.rank_shown && !p.pending).then_some((t.id, p.addr))
             })
-            .map(|c| (c.addr, c.node_id, c.rank))
+            .filter(|(id, _)| self.tree_info(*id).is_some_and(|i| i.layer > 0))
+            .collect();
+        if owed.is_empty() || self.build_rank_proof().is_none() {
+            return;
+        }
+        for (id, addr) in owed {
+            self.send_rank_proof_for(id, addr);
+            if let Some(p) = self.trees[id.index()].parent.as_mut() {
+                p.rank_shown = true;
+            }
+        }
+    }
+
+    /// Child of `tree` that rank preemption can take, with its rank.
+    pub(super) fn weakest_child(
+        &self,
+        tree: TreeId,
+        joiner_relays: bool,
+    ) -> Option<(PeerAddr, NodeId, f64)> {
+        let m = self.matrix.as_ref().map(|x| x.m()).unwrap_or(0);
+        self.trees.get(tree.index())?.preempt_victim(
+            m,
+            self.now,
+            self.params.relay_proof_grace,
+            joiner_relays,
+        )
     }
 }

@@ -98,7 +98,7 @@ This bounds the worst case. A swarm with $\sigma \ll 1$ degrades to "480p, parti
 
 Under saturation, the two layer classes are allocated differently:
 
-*   **Enhancement-layer child slots** are allocated by contribution rank (Chapter 5): a saturated enhancement-tree parent may preempt its lowest-ranked child for a better-ranked joiner. Scarcity makes contribution the deciding factor for quality, exactly as the protocol's core axiom requires.
+*   **Enhancement-layer child slots** are allocated by contribution rank (Chapter 5): a saturated enhancement-tree parent may preempt its lowest-ranked child that is not a proven relay of the tree for a better-ranked joiner (Ch1 §1.2.2 case 2). Scarcity makes contribution the deciding factor for quality, exactly as the protocol's core axiom requires.
 *   **Base-layer slots** form a **universal service floor**: every verified peer is entitled to $L_0$ regardless of rank. Base-layer slots are never rank-preempted. A bounded share of each relay's $L_0$-tree slots, the **leaf share** $R_{\text{leaf}}(m) = \lceil 0.2 \cdot K_v(m) \rceil$, is enforced by displacement rather than held idle: while leaf-class children hold fewer than $R_{\text{leaf}}(m)$ of the relay's slots in an $L_0$ tree and none is free, a leaf-class request displaces the relay's lowest-ranked relay-class child *that does not itself relay that tree* (Ch1 §1.2.2 *Rank Admission Rule*, item 3). At the margin the source reserve of §5.4 serves the rest.
 
 This is what keeps leaf-class devices (§1.2.5) from being free-riders: they receive the floor by right and pay for it in quality ceiling, not in stalled playback.

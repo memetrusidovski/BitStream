@@ -919,9 +919,31 @@ impl Node {
             }
             _ => assigned,
         };
+        // RULE: In a resize window the trees of the announced layout keep their roles
+        //       (Ch1 §1.2.4 §4.5). The current matrix does not name a new tree. A
+        //       relay that already has children there would stop being their relay.
+        let (mut keep_assigned, mut keep_subscribed) = (TreeSet::EMPTY, TreeSet::EMPTY);
+        if let Some(p) = self.pending_update.as_ref() {
+            let top = self.top_layer.min(p.matrix.layer_count.saturating_sub(1));
+            keep_subscribed = p.matrix.trees_for_layer_prefix(top);
+            let capped = self
+                .downlink
+                .cap
+                .map(|cap| p.matrix.trees_for_layer_prefix(cap));
+            let relay = self.effective_class() == NodeClass::Relay
+                && !self.is_source()
+                && !self.is_ingress();
+            if relay {
+                let next = rendezvous::assigned_tree(&self.node_id(), p.matrix.m());
+                if capped.is_none_or(|c| c.contains(next)) {
+                    keep_assigned = TreeSet::single(next);
+                }
+            }
+        }
         for t in &mut self.trees {
-            t.subscribed = subscribed.contains(t.id);
-            t.assigned = assigned.contains(t.id);
+            t.subscribed =
+                subscribed.contains(t.id) || (t.subscribed && keep_subscribed.contains(t.id));
+            t.assigned = assigned.contains(t.id) || (t.assigned && keep_assigned.contains(t.id));
         }
     }
 
@@ -1243,14 +1265,7 @@ impl Node {
         let has_children = !self.trees[tree.index()].children.is_empty();
         let has_parent = self.trees[tree.index()].parent.is_some();
         let migrating = self.trees[tree.index()].migrating;
-        let own_depth = {
-            let t = &self.trees[tree.index()];
-            if t.depth != u8::MAX {
-                t.depth
-            } else {
-                t.last_depth
-            }
-        };
+        let own_depth = self.trees[tree.index()].guard_depth();
         let mut scored: Vec<(PeerRecord, f64, u8, f64)> = Vec::new();
         let mut saturated: Vec<(PeerRecord, f64, u8, f64)> = Vec::new();
         let mut saw_warming = false;
@@ -1611,10 +1626,9 @@ impl Node {
         //       checked too.
         // RULE: A node with a parent compares with its current depth. The depth of an
         //       earlier detach is stale during a warm repair or a migration.
-        let was_depth = match self.trees[idx].depth {
-            u8::MAX => self.trees[idx].last_depth,
-            d => d,
-        };
+        // RULE: The depth that the children hold counts if it is smaller. A node that
+        //       moved deeper and forwarded no block has a subtree with the old depth.
+        let was_depth = self.trees[idx].guard_depth();
         let descendant_risk = !self.trees[idx].children.is_empty()
             && was_depth != u8::MAX
             && a.hop_depth > was_depth
@@ -1644,9 +1658,11 @@ impl Node {
             rttvar: srtt.div_by(2),
             attached_at: self.now,
             first_block_at: None,
+            block_verified: false,
             pending: a.pending,
             rejected_blocks: 0,
             attached_as_repair: repair,
+            rank_shown: false,
         });
         self.trees[idx].depth = a.hop_depth.saturating_add(1);
         // A new parent starts with a clean data-stall clock.
@@ -1928,8 +1944,8 @@ impl Node {
                 let draining = t.children.values().any(|c| c.draining_until.is_some());
                 // Only a serving parent can displace: an unparented relay has nothing
                 // to push and an undefined depth.
-                let serving = self.is_source()
-                    || (t.parent.is_some() && (t.verified_segments > 0 || self.prestream()));
+                let serving =
+                    self.is_source() || (t.parent.is_some() && (t.warm() || self.prestream()));
                 let victim = if requester_relays_m && !draining && serving {
                     t.children
                         .values()
@@ -1954,8 +1970,22 @@ impl Node {
                         .map(|t| t.layer > 0)
                         .unwrap_or(false);
                     let r_new = self.peer_rank(from);
-                    if enhancement && r_new > 0.0 {
-                        if let Some((addr, id, r_min)) = self.weakest_child(n.tree_id) {
+                    let b_m = self
+                        .tree_info(n.tree_id)
+                        .map_or(0.0, |t| t.bitrate_kbps as f64);
+                    let omega = (1.0
+                        + self.params.default_parity as f64 / bs_wire::consts::K_BLOCK as f64)
+                        * (1.0 + self.params.f_frame);
+                    let sequential =
+                        (self.cfg.upload_kbps as f64) < 10.0 * b_m * omega && !self.prestream();
+                    // RULE: A joiner in repair is not admitted behind a child that
+                    //       drains (Ch1 §1.2.2 case 2). The joiner has no parent, and a
+                    //       pending slot gives no data for up to tau_drain segments.
+                    let orphan_waits = n.priority == Priority::High && sequential;
+                    if enhancement && r_new > 0.0 && !orphan_waits {
+                        if let Some((addr, id, r_min)) =
+                            self.weakest_child(n.tree_id, requester_relays_m)
+                        {
                             if r_new > self.params.rank_preempt_margin * r_min {
                                 victim = Some(addr);
                                 reason = DisconnectReason::Preempted;
@@ -2019,6 +2049,7 @@ impl Node {
                     && !self.prestream();
                 let rank_new = self.peer_rank(from);
                 let t = &mut self.trees[idx];
+                t.tell_depth(depth, false);
                 t.children.insert(
                     from,
                     ChildLink {
@@ -3199,6 +3230,9 @@ impl Node {
             if let (Some(f), Some(p)) = (from, self.trees[idx].parent.as_ref()) {
                 if p.addr == f {
                     self.trees[idx].last_block_at = Some(self.now);
+                    if let Some(p) = self.trees[idx].parent.as_mut() {
+                        p.block_verified = true;
+                    }
                 }
             }
         }
@@ -3361,6 +3395,9 @@ impl Node {
                 );
             }
         }
+        if served > 0 {
+            self.trees[idx].tell_depth(depth, true);
+        }
         served
     }
 
@@ -3502,6 +3539,7 @@ impl Node {
         let now = self.now;
         self.dht_timers();
         self.incentive_timers();
+        self.show_rank_to_parents();
         self.migration_round();
         self.balance_round();
         self.forest_timers();

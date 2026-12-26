@@ -1,0 +1,45 @@
+# Viewers on home uplinks behind a publisher with a small uplink. The publisher
+# has three slots in each base-layer tree and one in the top-layer tree, and each
+# viewer uploads twice the stream rate. Forty viewers join in four seconds and
+# forty more at 40 s, so each tree must grow by several levels at once
+# (Ch1 §1.2.2 warm-up gating). The top-layer tree hangs off one slot of the
+# publisher, so a preemption there would orphan the whole tree (Ch1 §1.2.2 case 2).
+seed = 31
+duration_s = 150.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 20000
+
+[[viewers]]
+label = "first"
+count = 40
+class = "relay"
+upload_kbps = { min = 12000.0, max = 12000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 5.0 }
+
+[[viewers]]
+label = "second"
+count = 40
+class = "relay"
+upload_kbps = { min = 12000.0, max = 12000.0 }
+top_layer = 2
+join_s = { min = 38.0, max = 42.0 }
+
+[network]
+regions = 1
+loss = 0.0
+
+[kpis]
+active_fraction_min = 0.95
+# The second wave joins a forest of forty, and the last viewers wait for one more
+# level of the top-layer tree.
+sjl_p95_max_s = 7.0
+# The top-layer tree is short of seats. A preempted subscriber finds none and
+# keeps its old parent for the drain window of five segments.
+repair_p95_max_s = 7.0
+
+[kpis.facts_max]
+# The run had 309 preemptions when a preemption could take a proven relay.
+preemptions = 120
