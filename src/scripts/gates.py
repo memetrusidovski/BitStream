@@ -300,6 +300,11 @@ def cmd_accept(args: argparse.Namespace) -> int:
     if len(last["seeds"]) < 3:
         print("the last run had fewer than 3 seeds; a baseline needs the spread", file=sys.stderr)
         return 2
+    # RULE: The baseline holds seeds 1 to n. Drift is judged on those seeds, and a
+    #       run that starts at another seed would replace the numbers they compare with.
+    if last["seeds"][0] != 1:
+        print(f"the last run started at seed {last['seeds'][0]}; run `scripts/gates.py run --seeds 5` first", file=sys.stderr)
+        return 2
     failing = [n for n, s in last["scenarios"].items() if s["status"] == "FAIL"]
     if failing and not args.force:
         print(f"the last run failed {', '.join(failing)}; fix them or pass --force", file=sys.stderr)
