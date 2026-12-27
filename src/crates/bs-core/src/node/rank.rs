@@ -355,9 +355,6 @@ impl Node {
     ///      Without the proof its parent can preempt it, and its children lose the
     ///      tree with it (Ch1 §1.2.2 case 2).
     pub(super) fn show_rank_to_parents(&mut self) {
-        if self.rank() <= 0.0 {
-            return;
-        }
         let owed: Vec<(TreeId, PeerAddr)> = self
             .trees
             .iter()
@@ -367,7 +364,9 @@ impl Node {
             })
             .filter(|(id, _)| self.tree_info(*id).is_some_and(|i| i.layer > 0))
             .collect();
-        if owed.is_empty() || self.build_rank_proof().is_none() {
+        // PERFORMANCE: Test `owed` first. This function runs at each timer pass, and
+        //              the rank is a sum over all receipts in the rank window.
+        if owed.is_empty() || self.rank() <= 0.0 || self.build_rank_proof().is_none() {
             return;
         }
         for (id, addr) in owed {
