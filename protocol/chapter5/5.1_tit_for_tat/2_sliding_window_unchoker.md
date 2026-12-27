@@ -54,4 +54,4 @@ $$\text{Status}(B) = \begin{cases}
   \text{Choked (PULL refused)} & \text{otherwise}
 \end{cases}$$
 
-**Choking never touches the tree.** A choked peer that is also a tree child keeps receiving its pushed stripe; what it loses is repair and backfill service from this node. Tree membership is lost only through the receipt deadline (three unreceipted segments, Ch5 §5.2.1) or rank preemption (Ch1 §1.2.2).
+**Choking never touches the tree.** A choked peer that is also a tree child keeps receiving its pushed stripe. This node still answers the child's `PULL_REQUEST` for a block of that stripe, within the PULL reserve. The child's receipts for the tree pay for those bytes. The choked child loses repair and backfill service for every other block. Tree membership is lost only through the receipt deadline (three unreceipted segments, Ch5 §5.2.1) or rank preemption (Ch1 §1.2.2).

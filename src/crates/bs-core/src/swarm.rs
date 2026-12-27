@@ -184,6 +184,8 @@ pub struct MissingBlock {
     pub symbols_held: usize,
     /// Tree that carries it.
     pub tree: TreeId,
+    /// Layer the block belongs to (0 is the base layer).
+    pub layer: u8,
     /// Chunk accepted behind the live edge (best effort).
     pub backfill: bool,
 }
@@ -867,6 +869,7 @@ impl SwarmBuffer {
                                 deadline: cb.deadline,
                                 symbols_held: collector.count(),
                                 tree: cb.tree_of[j],
+                                layer: cb.layer_of[j],
                                 backfill: cb.backfill,
                             });
                         }

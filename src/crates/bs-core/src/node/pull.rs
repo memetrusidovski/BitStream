@@ -16,6 +16,7 @@ use bs_wire::{Frame, SegmentSeq};
 
 use super::Node;
 use crate::io::{Channel, Event, PeerAddr};
+use crate::swarm::MissingBlock;
 use crate::time::{Duration, Instant};
 
 /// Segments behind the live edge whose bitfields are kept.
@@ -64,6 +65,57 @@ pub struct PendingPull {
     pub tried: Vec<PeerAddr>,
     /// Every peer sent a request for the block, over all rounds.
     pub asked: BTreeSet<PeerAddr>,
+    /// Whether the last request went to no provider that serves this node.
+    pub unserved: bool,
+}
+
+/// How a provider stands for one missing block. The scheduler asks in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Provider {
+    /// Serves this node, and its bitfield shows the block.
+    Serves,
+    /// The parent of the tree of the block, with no bitfield for the chunk yet.
+    ParentUntold,
+    /// Its bitfield shows the block, and it chokes this node.
+    Chokes,
+    /// The parent of the tree of the block, and its bitfield lacks the block.
+    ParentLacks,
+}
+
+/// Choose the providers to ask next for one block.
+///
+/// `tried` holds the providers asked in the current round. A new round clears
+/// `tried`. `waiting` tells that the retry wait of the last request still runs.
+///
+/// Returns the best class not yet tried, with its providers within 20 ms of the
+/// best round trip. Returns `None` if `waiting` holds and no provider that serves
+/// this node is left in the round.
+fn next_providers(
+    mut candidates: Vec<(Provider, Duration, PeerAddr)>,
+    tried: &mut Vec<PeerAddr>,
+    waiting: bool,
+) -> Option<(Provider, Vec<PeerAddr>)> {
+    if candidates.iter().all(|(_, _, p)| tried.contains(p)) {
+        if waiting {
+            return None;
+        }
+        tried.clear();
+    }
+    candidates.retain(|(_, _, p)| !tried.contains(p));
+    candidates.sort();
+    let (class, best, _) = *candidates.first()?;
+    // RULE: The wait protects the queue of a provider that serves this node. A
+    //       request to a provider that chokes this node starts no wait for the others.
+    if waiting && class == Provider::Chokes {
+        return None;
+    }
+    // Spread load: any provider within 20 ms of the best RTT is as good.
+    let near = candidates
+        .iter()
+        .filter(|(c, rtt, _)| *c == class && *rtt <= best + Duration::from_millis(20))
+        .map(|(_, _, p)| *p)
+        .collect();
+    Some((class, near))
 }
 
 /// A PULL_REQUEST waiting for service.
@@ -73,6 +125,8 @@ pub struct QueuedPull {
     pub from: PeerAddr,
     /// Its playout deadline for the block (our clock).
     pub deadline: Instant,
+    /// Layer of the block. Layer 0 is the base layer.
+    pub layer: u8,
     /// The request.
     pub req: PullRequest,
 }
@@ -222,14 +276,35 @@ impl Node {
         self.params.w_pull(evict_max, srtt_max)
     }
 
+    /// Whether no parent pushes `m`: the chunk of `m` is older than the repair that
+    /// attached the parent of its tree.
+    fn before_repair(&self, m: &MissingBlock) -> bool {
+        self.trees
+            .get(m.tree.index())
+            .and_then(|t| t.parent.as_ref())
+            .is_some_and(|p| {
+                p.attached_as_repair
+                    && !p.pending
+                    && m.deadline < p.attached_at + self.params.delta_buffer
+            })
+    }
+
     /// The scheduler of Ch4 §4.3.3: one pass over the missing blocks in the PULL zone.
     fn schedule_pulls(&mut self) {
         let now = self.now;
         let window = self.w_pull();
-        let missing = self.swarm.missing_in_window(now, window);
+        // RULE: A parent pushes the blocks made after it attached. A block from
+        //       before a repair is in the PULL zone at once (Ch4 §4.3.1).
+        let mut missing = self
+            .swarm
+            .missing_in_window(now, self.params.delta_buffer.max(window));
+        missing.retain(|m| m.deadline.duration_since(now) <= window || self.before_repair(m));
         if missing.is_empty() {
             return;
         }
+        // RULE: A chunk plays its leading complete layers. A block of a lower layer
+        //       goes first (Ch4 §4.3.3).
+        missing.sort_by_key(|m| (m.backfill, m.layer, m.deadline));
         let peers = self.active_peers();
         const RETRY_MS: u64 = 300;
         let mut sent_this_pass = 0usize;
@@ -263,11 +338,13 @@ impl Node {
             // the zone: providers serve in urgency order, so the request nearest its
             // deadline is the one they answer.
             let attempts = self.pull.pending.get(&key).map(|x| x.attempts).unwrap_or(0);
-            if let Some(pp) = self.pull.pending.get(&key) {
+            let waiting = self.pull.pending.get(&key).is_some_and(|pp| {
                 let wait = Duration::from_millis(RETRY_MS << pp.attempts.saturating_sub(1).min(2));
-                if now.duration_since(pp.at) < wait {
-                    continue;
-                }
+                now.duration_since(pp.at) < wait
+            });
+            let unserved = self.pull.pending.get(&key).is_some_and(|pp| pp.unserved);
+            if waiting && !unserved {
+                continue;
             }
             let urgency_ms = m
                 .deadline
@@ -279,8 +356,7 @@ impl Node {
             } else {
                 0
             };
-            // Providers whose bitfield shows the block, best RTT first, excluding every
-            // provider already asked for this block (it is budget-bound or wrong).
+            // Ask each provider one time for the block in a round.
             let mut tried: Vec<PeerAddr> = self
                 .pull
                 .pending
@@ -305,16 +381,6 @@ impl Node {
                 .get(&key)
                 .map(|x| x.asked.clone())
                 .unwrap_or_default();
-            if !holders.is_empty() && holders.iter().all(|p| tried.contains(p)) {
-                // Every holder has been asked once: start another round.
-                tried.clear();
-            }
-            // Providers that have unchoked us first (Ch5 §5.1); a request to a choked
-            // provider is refused but is the "waiting" signal its bootstrap queue needs.
-            // RULE: The parent of the block's tree serves the block whatever its choke
-            //       state (`pull_allowed`), so it ranks with the unchoked providers.
-            //       Ranked by round trip alone, the parent came last: its measured
-            //       round trip is above the default every other peer gets.
             let tree_parents: Vec<PeerAddr> = self
                 .trees
                 .get(m.tree.index())
@@ -326,26 +392,58 @@ impl Node {
                         .collect()
                 })
                 .unwrap_or_default();
-            let mut providers: Vec<(bool, Duration, PeerAddr)> = holders
+            // RULE: The parent of the tree of the block serves the block whatever its
+            //       choke state (`pull_allowed`).
+            let serves =
+                |p: &PeerAddr| self.incentive.unchoked_by.contains(p) || tree_parents.contains(p);
+            let mut candidates: Vec<(Provider, Duration, PeerAddr)> = holders
                 .iter()
-                .filter(|p| !tried.contains(p))
                 .map(|p| {
-                    let serves = self.incentive.unchoked_by.contains(p) || tree_parents.contains(p);
-                    (!serves, self.peer_srtt(*p), *p)
+                    let class = if serves(p) {
+                        Provider::Serves
+                    } else {
+                        Provider::Chokes
+                    };
+                    (class, self.peer_srtt(*p), *p)
                 })
                 .collect();
-            providers.sort();
-            // Spread load: any provider within 20 ms of the best RTT is as good.
-            let chosen = providers.first().map(|(choked, best, _)| {
-                let near: Vec<PeerAddr> = providers
-                    .iter()
-                    .filter(|(c, rtt, _)| c == choked && *rtt <= *best + Duration::from_millis(20))
-                    .map(|(_, _, p)| *p)
-                    .collect();
-                near[self.rng.random_range(0..near.len())]
-            });
+            // RULE: The parent holds the stripe that it pushes. The parent is a
+            //       candidate with no bitfield, which comes up to τ_gossip after the
+            //       attach.
+            if let Some(p) = self
+                .trees
+                .get(m.tree.index())
+                .and_then(|t| t.parent.as_ref())
+                .filter(|p| !p.pending && !holders.contains(&p.addr))
+            {
+                let told = self
+                    .pull
+                    .bitfields
+                    .get(&p.addr)
+                    .is_some_and(|b| b.contains_key(&(m.segment.0, m.index.chunk())));
+                let class = if told {
+                    Provider::ParentLacks
+                } else {
+                    Provider::ParentUntold
+                };
+                candidates.push((class, p.srtt, p.addr));
+            }
+            let chosen = if candidates.is_empty() {
+                if waiting {
+                    continue;
+                }
+                None
+            } else {
+                let Some((class, near)) = next_providers(candidates, &mut tried, waiting) else {
+                    continue;
+                };
+                Some((
+                    near[self.rng.random_range(0..near.len())],
+                    class == Provider::Chokes,
+                ))
+            };
             match chosen {
-                Some(provider) => {
+                Some((provider, unserved)) => {
                     let req = PullRequest {
                         segment: m.segment,
                         block: m.index,
@@ -363,6 +461,7 @@ impl Node {
                             attempts: attempts + 1,
                             tried,
                             asked,
+                            unserved,
                         },
                     );
                     self.pull.pulls_sent += 1;
@@ -410,6 +509,7 @@ impl Node {
                             attempts: attempts + 1,
                             tried,
                             asked,
+                            unserved: true,
                         },
                     );
                     self.pull.pulls_sent += 1;
@@ -481,6 +581,11 @@ impl Node {
             return;
         }
         let deadline = self.now + Duration::from_millis(r.urgency_ms as u64);
+        let layer = self
+            .swarm
+            .chunk(r.segment, r.block.chunk())
+            .and_then(|c| c.layer_of.get(r.block.j() as usize).copied())
+            .unwrap_or(u8::MAX);
         if let Some(q) = self
             .pull
             .serve_queue
@@ -502,6 +607,7 @@ impl Node {
         self.pull.serve_queue.push(QueuedPull {
             from,
             deadline,
+            layer,
             req: r,
         });
         // Serve immediately if the budget allows; otherwise the tick will.
@@ -527,7 +633,9 @@ impl Node {
         for (segment, block) in expired {
             self.emit(Event::PullRefused { segment, block });
         }
-        self.pull.serve_queue.sort_by_key(|q| q.deadline);
+        // RULE: A chunk with no base layer shows no picture. A block of a lower layer
+        //       goes first, then the nearer deadline (Ch4 §4.3.3).
+        self.pull.serve_queue.sort_by_key(|q| (q.layer, q.deadline));
         let i = 0;
         while i < self.pull.serve_queue.len() {
             let q = self.pull.serve_queue[i].clone();
@@ -643,5 +751,73 @@ impl Node {
                 self.manifest_asked.insert(parent);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(i: u16) -> PeerAddr {
+        format!("10.0.0.{i}:4000").parse().unwrap()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_provider_that_serves_is_asked_before_one_that_chokes() {
+        let all = vec![
+            (Provider::ParentLacks, ms(10), peer(4)),
+            (Provider::Chokes, ms(10), peer(3)),
+            (Provider::ParentUntold, ms(90), peer(2)),
+            (Provider::Serves, ms(90), peer(1)),
+        ];
+        let mut tried = Vec::new();
+        for want in [
+            Provider::Serves,
+            Provider::ParentUntold,
+            Provider::Chokes,
+            Provider::ParentLacks,
+        ] {
+            let (class, near) = next_providers(all.clone(), &mut tried, false).unwrap();
+            assert_eq!(class, want);
+            assert_eq!(near.len(), 1);
+            tried.push(near[0]);
+        }
+        // Every provider was asked: the next call starts a new round.
+        let (class, _) = next_providers(all, &mut tried, false).unwrap();
+        assert_eq!(class, Provider::Serves);
+        assert!(tried.is_empty());
+    }
+
+    #[test]
+    fn the_retry_wait_holds_for_a_provider_that_chokes_only() {
+        let chokes = (Provider::Chokes, ms(60), peer(3));
+        let parent = (Provider::ParentUntold, ms(60), peer(2));
+        // The last request went to peer 3, which chokes this node.
+        let mut tried = vec![peer(3)];
+        let next = next_providers(vec![chokes, parent], &mut tried, true);
+        assert_eq!(next, Some((Provider::ParentUntold, vec![peer(2)])));
+        // No provider that serves this node is left: the wait holds.
+        let mut tried = vec![peer(2)];
+        assert_eq!(next_providers(vec![chokes, parent], &mut tried, true), None);
+        let mut tried = vec![peer(2), peer(3)];
+        assert_eq!(next_providers(vec![chokes, parent], &mut tried, true), None);
+        assert_eq!(tried.len(), 2, "a wait starts no new round");
+    }
+
+    #[test]
+    fn providers_of_one_class_near_the_best_round_trip_share_the_load() {
+        let all = vec![
+            (Provider::Serves, ms(40), peer(1)),
+            (Provider::Serves, ms(55), peer(2)),
+            (Provider::Serves, ms(90), peer(3)),
+            (Provider::ParentUntold, ms(41), peer(4)),
+        ];
+        let (class, near) = next_providers(all, &mut Vec::new(), false).unwrap();
+        assert_eq!(class, Provider::Serves);
+        assert_eq!(near, vec![peer(1), peer(2)]);
     }
 }

@@ -1016,6 +1016,121 @@ fn missing_block_is_pulled_before_the_deadline() {
         .any(|(_, to, _, _)| *to == v));
 }
 
+/// Ch4 §4.3.3: a provider short of PULL budget serves the base layer first. A block
+/// of a higher layer waits, although its deadline is nearer.
+#[test]
+fn pull_service_takes_the_base_layer_first() {
+    let mut h = Harness::new();
+    let p = addr(1);
+    let v = addr(2);
+    // The PULL reserve of a 12 Mbps publisher pays about nine blocks a second.
+    h.add_publisher(p, 12_000, 1);
+    h.add_viewer(v, NodeClass::Relay, 2, 10_000, 7);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    h.start(v);
+    h.run_for(secs(4.0));
+    assert!(h.node(v).trees().iter().all(|t| t.parent.is_some()));
+    let segment = h
+        .events(p)
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Event::BlockVerified { segment, .. } => Some(*segment),
+            _ => None,
+        })
+        .max()
+        .expect("the publisher made blocks")
+        - 1;
+    let ask = |h: &mut Harness, j: u16, urgency_ms: u16| {
+        let req = PullRequest {
+            segment: SegmentSeq(segment),
+            block: BlockIndex::new(0, j).unwrap(),
+            missing_symbols: 0,
+            urgency_ms,
+            broadcast_want: false,
+        };
+        h.inject(p, v, Channel::Control, Frame::PullRequest(req));
+    };
+    // Blocks 3 and 4 are layer 1. Blocks 0 and 1 are the base layer.
+    let asked_at = h.now;
+    ask(&mut h, 3, 900);
+    ask(&mut h, 4, 900);
+    ask(&mut h, 0, 1400);
+    ask(&mut h, 1, 1400);
+    h.run_for(secs(1.5));
+    let served: Vec<u16> = h
+        .events(p)
+        .into_iter()
+        .filter(|(t, _)| *t >= asked_at)
+        .filter_map(|(_, e)| match e {
+            Event::PullServed {
+                segment: s, block, ..
+            } if s == segment => Some(BlockIndex(block).j()),
+            _ => None,
+        })
+        .collect();
+    let at = |j: u16| served.iter().position(|x| *x == j);
+    assert!(at(0).is_some() && at(1).is_some(), "served {served:?}");
+    assert!(
+        at(4).is_none_or(|late| at(0).unwrap() < late && at(1).unwrap() < late),
+        "base layer first: served {served:?}"
+    );
+}
+
+/// Ch4 §4.3.1: after a repair no parent pushes the blocks made before the attach.
+/// The node requests them at once, before they come within W_pull of the deadline.
+#[test]
+fn blocks_from_before_a_repair_are_pulled_at_once() {
+    let mut h = Harness::new();
+    let (_p, v) = pub_and_viewer(&mut h);
+    h.run_for(secs(3.0));
+    let far = |h: &Harness| {
+        let w_pull_max = h.params.w_pull_max.as_millis() as u16;
+        h.count_events(
+            v,
+            |e| matches!(e, Event::PullSent { urgency_ms, .. } if *urgency_ms > w_pull_max),
+        )
+    };
+    // The base tree stalls: its symbols are lost, and the PULL zone fills the gap.
+    h.drop_symbol_if = Some(base_stripe_to_viewer);
+    let start = h.now;
+    let lost = |h: &Harness| {
+        h.count_events(
+            v,
+            |e| matches!(e, Event::ParentLost { tree: 1, reason, .. } if reason == "data stall"),
+        )
+    };
+    while lost(&h) == 0 && h.now < start + secs(4.0) {
+        h.run_for(secs(0.05));
+    }
+    assert_eq!(lost(&h), 1, "the stalled base tree is repaired");
+    assert_eq!(far(&h), 0, "before the repair every pull is inside W_pull");
+    h.drop_symbol_if = None;
+    h.run_for(secs(4.0));
+    assert!(h.node(v).trees()[0].parent.is_some());
+    assert!(
+        far(&h) > 0,
+        "blocks from before the attach are pulled at once"
+    );
+    let starved = h.count_events(v, |e| {
+        matches!(
+            e,
+            Event::ChunkPlayed {
+                ok: false,
+                backfill: false,
+                ..
+            }
+        )
+    });
+    assert_eq!(starved, 0, "no chunk played without its base layer");
+}
+
+/// A link toward viewer 2 that loses every pushed symbol of the base layer.
+fn base_stripe_to_viewer(to: std::net::SocketAddr, s: &RaptorQSymbol) -> bool {
+    to == addr(2) && s.block.j() < 3
+}
+
 /// Ch3 §3.1.2 / Ch1 §1.3.1: a viewer JOINs a contact over UDP, the contact admits it
 /// once the session is up and answers ACCEPTED(JOIN); the viewer passes through
 /// JOINING before CONNECTING and both ends hold each other in their Active Sets.
