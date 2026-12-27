@@ -1,6 +1,6 @@
 //! Event log (JSON lines), verdict and KPI reports.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -129,13 +129,13 @@ pub struct Verdict {
     /// Overall.
     pub passed: bool,
     /// KPIs.
-    pub kpis: HashMap<String, KpiLine>,
+    pub kpis: BTreeMap<String, KpiLine>,
     /// Hard and soft violations.
     pub invariant_violations: Vec<crate::invariants::Violation>,
     /// Repro command.
     pub repro: String,
     /// Extra facts.
-    pub facts: HashMap<String, serde_json::Value>,
+    pub facts: BTreeMap<String, serde_json::Value>,
     /// Failure explanation for agents.
     pub failure_hints: Vec<String>,
 }
@@ -161,8 +161,9 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
     let s: &Scenario = &sim.scenario;
     let k: &Kpis = &sim.kpis;
     let th = &s.kpis;
-    let mut kpis = HashMap::new();
-    let mut facts = HashMap::new();
+    // RULE: Keep both maps ordered so one seed gives a byte-identical `verdict.json`.
+    let mut kpis = BTreeMap::new();
+    let mut facts = BTreeMap::new();
     let (psr, starved, played) = k.psr();
     kpis.insert("psr".into(), kpi(psr, th.psr_max, true));
     let sjl = k.sjl();
@@ -619,7 +620,7 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
         .iter()
         .map(|(t, (c, b))| (t.name().to_string(), *c, *b))
         .collect();
-    by_type.sort_by_key(|x| std::cmp::Reverse(x.2));
+    by_type.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
     facts.insert("frames_by_type".into(), serde_json::json!(by_type));
 
     // Scenario-declared bounds on facts.

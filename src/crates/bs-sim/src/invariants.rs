@@ -1,7 +1,7 @@
 //! Protocol invariants checked at every step. A hard violation halts the run
 //! and the report carries the offending node's recent events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 
 use bs_core::{Channel, Event, Instant, Node};
@@ -36,7 +36,7 @@ pub struct Invariants {
     pub halt_on_hard: bool,
     manifest_sent: HashSet<(usize, SocketAddr, u32, u8)>,
     live_edge_prev: HashMap<usize, u32>,
-    soft_counts: HashMap<String, u64>,
+    soft_counts: BTreeMap<String, u64>,
 }
 
 impl Invariants {
@@ -49,7 +49,7 @@ impl Invariants {
             halt_on_hard: true,
             manifest_sent: HashSet::new(),
             live_edge_prev: HashMap::new(),
-            soft_counts: HashMap::new(),
+            soft_counts: BTreeMap::new(),
         }
     }
     /// Whether a hard violation halted the run.
@@ -57,7 +57,7 @@ impl Invariants {
         self.halted
     }
     /// Soft violation counts by rule.
-    pub fn soft_counts(&self) -> &HashMap<String, u64> {
+    pub fn soft_counts(&self) -> &BTreeMap<String, u64> {
         &self.soft_counts
     }
     /// Record a violation.
@@ -184,7 +184,8 @@ impl Invariants {
         log: &mut EventLog,
     ) {
         // (parent, child) edges per tree; non-source parents must be distinct across trees.
-        let mut edges: HashMap<(SocketAddr, SocketAddr), Vec<u8>> = HashMap::new();
+        // RULE: Keep this map ordered. The loop over the edges logs violations in iteration order.
+        let mut edges: BTreeMap<(SocketAddr, SocketAddr), Vec<u8>> = BTreeMap::new();
         for (i, n) in nodes.iter().enumerate() {
             if !n.alive {
                 continue;

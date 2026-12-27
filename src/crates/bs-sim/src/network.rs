@@ -1,6 +1,6 @@
 //! Latency, loss, egress queueing and session lifecycle model.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 
 use bs_core::{Channel, Duration, Instant};
@@ -46,7 +46,9 @@ pub struct Network {
     /// Last scheduled arrival per (from, to, channel) so reliable channels stay ordered.
     stream_tail: HashMap<(SocketAddr, SocketAddr, u8), Instant>,
     /// Open sessions (unordered pair).
-    sessions: HashMap<(SocketAddr, SocketAddr), ()>,
+    // RULE: Keep this map ordered. `kill` returns the peers in iteration order, and that
+    //       order sets the order of the simulated session closes.
+    sessions: BTreeMap<(SocketAddr, SocketAddr), ()>,
     /// NAT mappings: (host behind a NAT, remote) → last outbound packet.
     mappings: HashMap<(SocketAddr, SocketAddr), Instant>,
     /// How long a mapping stays open.
@@ -78,7 +80,7 @@ impl Network {
             spec,
             endpoints: HashMap::new(),
             stream_tail: HashMap::new(),
-            sessions: HashMap::new(),
+            sessions: BTreeMap::new(),
             mappings: HashMap::new(),
             mapping_ttl: Duration::from_secs(30),
             nat_drops: 0,
@@ -159,7 +161,7 @@ impl Network {
     pub fn alive(&self, a: &SocketAddr) -> bool {
         self.endpoints.get(a).map(|e| e.alive).unwrap_or(false)
     }
-    /// Kill a host; returns the peers it had sessions with.
+    /// Kill a host; returns the peers it had sessions with, in address order.
     pub fn kill(&mut self, a: SocketAddr) -> Vec<SocketAddr> {
         if let Some(e) = self.endpoints.get_mut(&a) {
             e.alive = false;
@@ -362,7 +364,8 @@ impl Network {
             .filter(|(_, e)| e.queue_drops > 0)
             .map(|(a, e)| (*a, e.queue_drops, e.upload_kbps))
             .collect();
-        v.sort_by_key(|x| std::cmp::Reverse(x.1));
+        // RULE: Break ties by address so the report does not depend on hash order.
+        v.sort_by_key(|x| (std::cmp::Reverse(x.1), x.0));
         v.truncate(n);
         v
     }

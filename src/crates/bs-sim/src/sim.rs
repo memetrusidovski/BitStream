@@ -1090,3 +1090,55 @@ fn session_key(seed: u64, a: SocketAddr, b: SocketAddr) -> [u8; 32] {
     h.update(y.to_string().as_bytes());
     *h.finalize().as_bytes()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHURN: &str = r#"
+seed = 3
+duration_s = 11.0
+forest_size = 3
+[params]
+dynamic_forest = true
+[publisher]
+upload_kbps = 20000
+[[viewers]]
+label = "first"
+count = 12
+class = "relay"
+upload_kbps = { min = 10000.0, max = 20000.0 }
+join_s = { min = 1.0, max = 3.0 }
+[[events]]
+kind = "kill_fraction"
+at_s = 7.0
+fraction = 0.4
+[network]
+regions = 2
+"#;
+
+    fn run_events(tag: &str) -> Vec<u8> {
+        let path =
+            std::env::temp_dir().join(format!("bs-sim-det-{}-{tag}.jsonl", std::process::id()));
+        let sc: Scenario = toml::from_str(CHURN).expect("scenario parses");
+        let log = EventLog::new(Some(&path)).expect("event log opens");
+        let mut sim = Sim::new(sc, std::path::Path::new("."), log).expect("sim builds");
+        sim.invariants.halt_on_hard = false;
+        sim.run();
+        sim.log.flush();
+        let bytes = std::fs::read(&path).expect("event log reads");
+        let _ = std::fs::remove_file(&path);
+        bytes
+    }
+
+    // RULE: One seed gives one event log. Each run builds hash maps with new hash keys.
+    //       An order taken from a hash map makes the two logs differ.
+    #[test]
+    fn same_seed_gives_the_same_event_log() {
+        let other = std::thread::spawn(|| run_events("b"));
+        let a = run_events("a");
+        let b = other.join().expect("second run finishes");
+        assert!(!a.is_empty());
+        assert!(a == b, "two runs of one seed wrote different event logs");
+    }
+}
