@@ -343,6 +343,13 @@ impl Params {
         }
     }
 
+    /// τ_drain as a time: `tau_drain_segments` segment periods.
+    pub fn tau_drain(&self) -> Duration {
+        self.chunk_period
+            * bs_wire::consts::CHUNKS_PER_SEGMENT as u64
+            * self.tau_drain_segments as u64
+    }
+
     /// W_pull = clamp(τ_evict_max + 6·SRTT_max, 1.5 s, 2.0 s) (Ch4 §4.3.1).
     pub fn w_pull(&self, tau_evict_max: Duration, srtt_max: Duration) -> Duration {
         let w = tau_evict_max + srtt_max * 6;

@@ -1941,21 +1941,65 @@ impl Node {
                         .iter()
                         .take(2)
                         .any(|t| *t == n.tree_id);
-                let draining = t.children.values().any(|c| c.draining_until.is_some());
+                let draining = t.children.values().any(|c| c.draining_until.is_some())
+                    || t.released_at
+                        .is_some_and(|at| self.now.duration_since(at) < self.params.tau_drain());
                 // Only a serving parent can displace: an unparented relay has nothing
                 // to push and an undefined depth.
                 let serving =
                     self.is_source() || (t.parent.is_some() && (t.warm() || self.prestream()));
-                let victim = if requester_relays_m && !draining && serving {
+                let b_m = self
+                    .tree_info(n.tree_id)
+                    .map_or(0.0, |t| t.bitrate_kbps as f64);
+                let omega = (1.0
+                    + self.params.default_parity as f64 / bs_wire::consts::K_BLOCK as f64)
+                    * (1.0 + self.params.f_frame);
+                let sequential =
+                    (self.cfg.upload_kbps as f64) < 10.0 * b_m * omega && !self.prestream();
+                // RULE: A joiner in repair never waits behind a child that drains
+                //       (Ch1 §1.2.2). The joiner has no parent, and a pending slot gives
+                //       no data for up to tau_drain segments.
+                let orphan_waits = n.priority == Priority::High && sequential;
+                // SECURITY: The declared bit of a child is old after a resize or a
+                //           balance grant. The rendezvous rule on the NodeID decides
+                //           which child can hold no child of its own in this tree.
+                let cannot_relay = |c: &ChildLink| {
+                    c.node_class != NodeClass::Relay
+                        || !rendezvous::rendezvous_rank(&c.node_id, m)
+                            .iter()
+                            .take(2)
+                            .any(|t| *t == n.tree_id)
+                };
+                let pick = |strict: bool| {
                     t.children
                         .values()
                         .filter(|c| {
                             !c.assigned_trees.contains(n.tree_id)
                                 || c.node_class != NodeClass::Relay
                         })
+                        .filter(|c| !strict || cannot_relay(c))
                         .filter(|c| c.draining_until.is_none())
                         .max_by_key(|c| c.admitted_at)
                         .map(|c| c.addr)
+                };
+                let displaces = requester_relays_m && !draining && serving;
+                // RULE: In a base-layer tree a relay in repair takes the slot of a
+                //       displaced subscriber at once. That child must be one that
+                //       cannot relay the tree. The relay feeds a subtree, and each
+                //       node of that subtree plays nothing while the relay waits.
+                // WHY: In an enhancement tree the wait costs a layer, not playback.
+                let base_tree = self.tree_info(n.tree_id).is_some_and(|t| t.layer == 0);
+                // RULE: No release with no drain while the forest changes its layout.
+                //       Every relay that moves is then in repair. The drain keeps
+                //       the children of the old layout served.
+                let resizing = self.pending_update.is_some() || self.in_resize_grace(n.tree_id);
+                let release = if displaces && orphan_waits && base_tree && !resizing {
+                    pick(true)
+                } else {
+                    None
+                };
+                let victim = if displaces {
+                    release.or_else(|| pick(false))
                 } else {
                     None
                 };
@@ -1970,18 +2014,8 @@ impl Node {
                         .map(|t| t.layer > 0)
                         .unwrap_or(false);
                     let r_new = self.peer_rank(from);
-                    let b_m = self
-                        .tree_info(n.tree_id)
-                        .map_or(0.0, |t| t.bitrate_kbps as f64);
-                    let omega = (1.0
-                        + self.params.default_parity as f64 / bs_wire::consts::K_BLOCK as f64)
-                        * (1.0 + self.params.f_frame);
-                    let sequential =
-                        (self.cfg.upload_kbps as f64) < 10.0 * b_m * omega && !self.prestream();
-                    // RULE: A joiner in repair is not admitted behind a child that
-                    //       drains (Ch1 §1.2.2 case 2). The joiner has no parent, and a
-                    //       pending slot gives no data for up to tau_drain segments.
-                    let orphan_waits = n.priority == Priority::High && sequential;
+                    // RULE: Rank preemption refuses the joiner in repair. The victim
+                    //       can relay the tree, and a cut would orphan its children.
                     if enhancement && r_new > 0.0 && !orphan_waits {
                         if let Some((addr, id, r_min)) =
                             self.weakest_child(n.tree_id, requester_relays_m)
@@ -2000,6 +2034,19 @@ impl Node {
                     }
                 }
                 match victim {
+                    // SECURITY: `released_at` counts as a drain in progress, so one
+                    //           tree loses one subscriber per tau_drain at most.
+                    Some(v) if release == Some(v) => {
+                        let f = Disconnect {
+                            sender: self.node_id(),
+                            reason,
+                            tree_id: n.tree_id,
+                        };
+                        self.send(v, Channel::Tree(n.tree_id), Frame::Disconnect(f), None);
+                        self.remove_child_from_tree(n.tree_id, v, "displaced for repair");
+                        self.trees[idx].released_at = Some(self.now);
+                        Ok(self.trees[idx].depth)
+                    }
                     Some(v) => {
                         let deadline =
                             SegmentSeq(self.swarm.live_edge.0 + self.params.tau_drain_segments);

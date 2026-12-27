@@ -207,6 +207,22 @@ A `NEIGHBOR(TreeID = m)` join request carries the joiner's `NodeClass` and `Assi
 
 **An orphan does not wait behind a drain.** A sequential handover delivers nothing to the joiner until the drained child leaves, up to $\tau_{\text{drain}}$ segments later. A joiner that already has a parent loses nothing by the wait. A joiner in repair has no parent, so the parent refuses it and the joiner asks its next candidate. In a simulated swarm that lost half its peers at once, the wait raised the starved chunks of the survivors by $20\,\%$.
 
+**A relay in repair takes a subscriber's slot at once.** In the reference implementation a relay of $T_m$ that finds no free slot displaces a child that does not relay $T_m$ (ISSUE-061). The parent releases that child with no drain when all four conditions hold:
+
+*   the joiner is in repair (`Priority = HIGH`) and the handover would be sequential;
+*   $T_m$ carries $L_0$;
+*   the child cannot relay $T_m$: it is leaf-class, or the rendezvous rule (§1.2.1) ranks $T_m$ third or lower for its NodeID;
+*   no `MANIFEST_UPDATE` is pending and $\tau_{\text{grace}}$ of the last one is over.
+
+The parent sends `DISCONNECT(TreeID = m, DISPLACED)` to that child, frees the slot, and answers the joiner `ACCEPTED` without `PENDING`. The displaced child repairs like any orphan, and the relay opens slots of its own at its first verified block. For $\tau_{\text{drain}}$ after a release the parent treats the tree as having a displacement in progress. One tree then loses one subscriber per $\tau_{\text{drain}}$ at most, the same rate as the drain path. In every other case the drain path applies and the joiner waits.
+
+Each condition has a reason:
+
+*   A relay feeds a subtree, and every node of that subtree waits as long as the relay waits. A swarm of $80$ viewers on $8$ Mbps uplinks lost half its peers at once in simulation. Relays waited up to $4.7$ s behind a drain, and the rule cut the starved chunks of the survivors by $26\,\%$.
+*   In an enhancement tree the wait costs a layer and no playback, so the subscriber keeps its drain.
+*   The `AssignedTrees` of a child are old after a resize or a balance grant. One simulated run cut a child that held nine children. The rendezvous rule on the NodeID cannot be old.
+*   While the forest changes its layout every relay that moves is in repair, and the drain keeps the children of the old layout served. In a simulated soak with a resize, the release made the whole swarm stall for about $3$ s in $3$ of $8$ seeds, against $1$ of $8$ with the guard.
+
 Two properties follow. **Bootstrapping is through the base layer**: a new relay ranks $0$, obtains an $L_0$ slot wherever one is free (the ladder and the source reserve make that the common case), relays $L_0$ to children, earns receipts, and within a minute has the rank to preempt into enhancement trees. **Shallower placement emerges** from the migration loop (§2.3) plus preemption: a high-rank node's scoring prefers shallow parents, it requests them, and it displaces a lower-ranked child there — so contributors drift toward the source and free-riders toward the leaves, which is what "contribution buys placement" means concretely.
 
 ### The Drain Path

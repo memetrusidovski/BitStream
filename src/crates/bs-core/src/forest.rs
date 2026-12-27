@@ -103,6 +103,8 @@ pub struct TreeState {
     pub reassigning: bool,
     /// Held only to bridge it to NAT-blocked peers (Ch6 §6.3.1).
     pub bridging: bool,
+    /// When a subscriber last lost its slot to a relay in repair with no drain.
+    pub released_at: Option<Instant>,
     /// Slot count `K_v(m)`.
     pub k_v: u16,
     /// Whether we relay this tree (assigned) — leaves never do.
@@ -154,6 +156,7 @@ impl TreeState {
             avoid_parent: None,
             reassigning: false,
             bridging: false,
+            released_at: None,
             k_v: 0,
             assigned: false,
             subscribed: false,

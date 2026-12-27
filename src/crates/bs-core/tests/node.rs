@@ -619,6 +619,187 @@ fn relay_of_tree_displaces_pure_subscriber() {
     );
 }
 
+/// A NodeID that the rendezvous rule ranks first or second for `tree` at M = 3.
+fn relay_id_for(tree: TreeId, skip: usize) -> NodeId {
+    (1u8..=255)
+        .map(|b| NodeId([b; 32]))
+        .filter(|id| {
+            bs_crypto::rendezvous::rendezvous_rank(id, 3)
+                .iter()
+                .take(2)
+                .any(|t| *t == tree)
+        })
+        .nth(skip)
+        .expect("a NodeID that relays the tree")
+}
+
+/// A NEIGHBOR for `tree` from a relay of that tree that is in repair.
+fn repair_neighbor_in(tree: TreeId, sender: NodeId) -> Frame {
+    let mut assigned_trees = TreeSet::EMPTY;
+    assigned_trees.insert(tree);
+    Frame::Neighbor(Neighbor {
+        sender,
+        priority: Priority::High,
+        tree_id: tree,
+        node_class: NodeClass::Relay,
+        assigned_trees,
+    })
+}
+
+fn repair_neighbor(sender: NodeId) -> Frame {
+    repair_neighbor_in(TreeId(1), sender)
+}
+
+/// Ch1 §1.2.2: a relay in repair does not wait behind a drain. The parent releases
+/// the displaced subscriber at once and serves the relay, and one tree loses one
+/// subscriber per τ_drain at most.
+#[test]
+fn relay_in_repair_takes_the_slot_of_a_subscriber_at_once() {
+    let mut h = Harness::new();
+    let p = addr(1);
+    let subs = [addr(2), addr(3)];
+    h.add_publisher(p, 16_000, 1); // K_v = (2, 2, 1), below 10·B_m·Ω
+    h.add_viewer(subs[0], NodeClass::Leaf, 0, 1000, 5);
+    h.add_viewer(subs[1], NodeClass::Leaf, 0, 1000, 6);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    h.start(subs[0]);
+    h.start(subs[1]);
+    h.run_for(secs(2.0));
+    assert_eq!(
+        h.node(p).trees()[0].children.len(),
+        2,
+        "the subscribers hold both tree-1 slots"
+    );
+    let before = h.now;
+    let (first, second) = (addr(8), addr(9));
+    let (first_id, second_id) = (relay_id_for(TreeId(1), 0), relay_id_for(TreeId(1), 1));
+    h.open_session_from(p, first, first_id);
+    h.inject(p, first, Channel::Control, repair_neighbor(first_id));
+    let acc = sends_of(&h, p, FrameType::ACCEPTED)
+        .into_iter()
+        .find(|(t, to, _, _)| *t >= before && *to == first)
+        .expect("the relay in repair is accepted");
+    let Frame::Accepted(a) = acc.2 else {
+        unreachable!()
+    };
+    assert!(!a.pending, "the relay is served at once");
+    let cut: Vec<_> = sends_of(&h, p, FrameType::DISCONNECT)
+        .into_iter()
+        .filter(|(t, to, f, _)| {
+            *t >= before
+                && subs.contains(to)
+                && matches!(f, Frame::Disconnect(d)
+                    if d.reason == DisconnectReason::Displaced && d.tree_id == TreeId(1))
+        })
+        .collect();
+    assert_eq!(cut.len(), 1, "one subscriber is released with no drain");
+    assert!(sends_of(&h, p, FrameType::DRAIN_NOTICE)
+        .iter()
+        .all(|(t, ..)| *t < before));
+    let children = &h.node(p).trees()[0].children;
+    assert!(children.contains_key(&first) && !children.contains_key(&cut[0].1));
+    // A second relay in repair inside τ_drain takes no second subscriber.
+    h.open_session_from(p, second, second_id);
+    h.inject(p, second, Channel::Control, repair_neighbor(second_id));
+    let refused = sends_of(&h, p, FrameType::DISCONNECT)
+        .into_iter()
+        .any(|(_, to, f, _)| {
+            to == second
+                && matches!(f, Frame::Disconnect(d) if d.reason == DisconnectReason::RejectedSaturated)
+        });
+    assert!(refused, "the second relay is refused");
+    assert_eq!(h.node(p).trees()[0].children.len(), 2);
+}
+
+/// Ch1 §1.2.2: the release with no drain is for the base layer. In an enhancement
+/// tree the parent drains the subscriber and the relay in repair waits.
+#[test]
+fn relay_in_repair_waits_behind_a_drain_in_an_enhancement_tree() {
+    let mut h = Harness::new();
+    let p = addr(1);
+    let sub = addr(2);
+    h.add_publisher(p, 8000, 1); // K_v = (1, 1, 0)
+    h.add_viewer(sub, NodeClass::Leaf, 1, 1000, 5);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    h.start(sub);
+    h.run_for(secs(2.0));
+    assert!(h.node(p).trees()[1].children.contains_key(&sub));
+    let before = h.now;
+    let joiner = addr(9);
+    let joiner_id = relay_id_for(TreeId(2), 0);
+    h.open_session_from(p, joiner, joiner_id);
+    h.inject(
+        p,
+        joiner,
+        Channel::Control,
+        repair_neighbor_in(TreeId(2), joiner_id),
+    );
+    let drained = sends_of(&h, p, FrameType::DRAIN_NOTICE)
+        .into_iter()
+        .filter(|(t, to, _, _)| *t >= before && *to == sub)
+        .count();
+    assert_eq!(drained, 1, "the subscriber drains");
+    assert!(h.node(p).trees()[1].children.contains_key(&sub));
+    let acc = sends_of(&h, p, FrameType::ACCEPTED)
+        .into_iter()
+        .find(|(t, to, _, _)| *t >= before && *to == joiner)
+        .expect("the relay in repair is accepted");
+    let Frame::Accepted(a) = acc.2 else {
+        unreachable!()
+    };
+    assert!(a.pending, "the handover stays sequential");
+}
+
+/// Ch1 §1.2.2: the release with no drain is for a child that cannot relay the
+/// tree. A relay-class child ranked first or second for the tree can hold
+/// children there. The parent drains that child and the joiner waits.
+#[test]
+fn relay_in_repair_waits_behind_a_child_that_can_relay_the_tree() {
+    let mut h = Harness::new();
+    let p = addr(1);
+    h.add_publisher(p, 8000, 1); // K_v = (1, 1, 0)
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    // A relay-class child that declares no duty in tree 1.
+    let (child, joiner) = (addr(8), addr(9));
+    let (child_id, joiner_id) = (relay_id_for(TreeId(1), 0), relay_id_for(TreeId(1), 1));
+    h.open_session_from(p, child, child_id);
+    h.inject(
+        p,
+        child,
+        Channel::Control,
+        Frame::Neighbor(Neighbor {
+            sender: child_id,
+            priority: Priority::Low,
+            tree_id: TreeId(1),
+            node_class: NodeClass::Relay,
+            assigned_trees: TreeSet::EMPTY,
+        }),
+    );
+    assert!(h.node(p).trees()[0].children.contains_key(&child));
+    h.open_session_from(p, joiner, joiner_id);
+    h.inject(p, joiner, Channel::Control, repair_neighbor(joiner_id));
+    let drained = sends_of(&h, p, FrameType::DRAIN_NOTICE)
+        .into_iter()
+        .filter(|(_, to, _, _)| *to == child)
+        .count();
+    assert_eq!(drained, 1, "the child that can relay the tree drains");
+    assert!(h.node(p).trees()[0].children.contains_key(&child));
+    let acc = sends_of(&h, p, FrameType::ACCEPTED)
+        .into_iter()
+        .find(|(_, to, _, _)| *to == joiner)
+        .expect("the relay in repair is accepted");
+    let Frame::Accepted(a) = acc.2 else {
+        unreachable!()
+    };
+    assert!(a.pending, "the handover stays sequential");
+}
+
 /// Ch1 §1.1.5 §5.3 and §1.2.4 §4.2.2: two consecutive failed join rounds for a
 /// tree shed that layer and every layer above it; the base layer is never shed
 /// and the node still reaches ACTIVE.
