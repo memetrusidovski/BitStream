@@ -100,6 +100,8 @@ pub enum Behaviour {
     Freeloader,
     /// Signs receipts for a partner that never sent the bytes (Ch5 §5.3.1).
     Collude,
+    /// Signs receipts, forwards no pushed symbol and answers no PULL_REQUEST.
+    Leech,
 }
 
 impl Behaviour {
@@ -109,6 +111,7 @@ impl Behaviour {
             "no_pull_service" => Behaviour::NoPullService,
             "freeloader" => Behaviour::Freeloader,
             "collude" => Behaviour::Collude,
+            "leech" => Behaviour::Leech,
             _ => Behaviour::Honest,
         }
     }
@@ -121,6 +124,9 @@ impl Behaviour {
                 ty == FrameType::PROOF_OF_UPLOAD || ty == FrameType::BLOCK_TRANSMISSION
             }
             Behaviour::Collude => false,
+            Behaviour::Leech => {
+                ty == FrameType::RAPTORQ_SYMBOL || ty == FrameType::BLOCK_TRANSMISSION
+            }
         }
     }
 }

@@ -101,6 +101,19 @@ scale = 3.0
 A `symmetric` viewer with `detect = true` shows each peer a different source port.
 Only that peer reaches the viewer through that port.
 
+## Adversarial scenarios
+
+Each gate puts 15 misbehaving relays among 60 honest ones and sets its limits on the
+honest group, through the per-group facts `psr:<label>` and `active_fraction:<label>`.
+
+| Gate | What the 15 relays do |
+|---|---|
+| `free_riders` | Sign no receipt and serve no PULL (`behaviour = "freeloader"`) |
+| `leeches` | Sign every receipt and prove their rank, but forward no pushed block and serve no PULL (`behaviour = "leech"`) |
+
+The facts `layers_mean:<label>` and `layer_short:<label>` give the mean count of
+complete layers per chunk played and the share of chunks played short of a layer.
+
 ## Stress scenarios
 
 `stress/*.toml` combine several faults in one run. They take 2 to 14 minutes per

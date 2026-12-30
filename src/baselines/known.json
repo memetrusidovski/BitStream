@@ -11,6 +11,9 @@
   }
  },
  "known_failures": {
+  "leeches": {
+   "fact:psr:honest": "No rule acts on a relay that signs its receipts and forwards nothing. Honest viewers starve 2.7 % of chunks on the mean of seeds 1 to 8 against this limit of 2 %, and 10 % on the seed of the scenario file. A child must learn to avoid such a parent without a cost to swarms that hold none."
+  },
   "free_riders": {
    "fact:psr:riders": "The receipt deadline now runs on time, so a relay that catches up no longer evicts in a burst. Free riders are evicted about 290 times a run where the count was 416, and starve 1.1 % of chunks against this floor of 1.5 %. Decide: lower the floor, or make the penalty stronger."
   }

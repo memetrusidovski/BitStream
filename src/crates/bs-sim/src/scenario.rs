@@ -195,7 +195,8 @@ pub struct ViewerGroup {
     /// Region; `None` = random over the network's regions.
     pub region: Option<u8>,
     /// `honest` (default), `no_receipts` (never issues PROOF_OF_UPLOAD),
-    /// `no_pull_service` (never answers PULL_REQUEST) or `freeloader` (both).
+    /// `no_pull_service` (never answers PULL_REQUEST), `freeloader` (both) or
+    /// `leech` (signs receipts, sends no media symbol and answers no PULL_REQUEST).
     pub behaviour: String,
     /// NAT class: `public` (default), `cone` or `symmetric` (Ch6 §6.1).
     pub nat: String,

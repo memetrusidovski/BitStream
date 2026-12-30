@@ -505,6 +505,26 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
                 serde_json::json!(if pl == 0 { 1.0 } else { st as f64 / pl as f64 }),
             );
         }
+        // Per label: the mean count of complete layers per chunk played. Also the
+        // share of chunks played with fewer layers than the viewer subscribes to.
+        let mut quality: std::collections::BTreeMap<String, (u64, u64, u64)> = Default::default();
+        for n in k.nodes.iter().filter(|n| !n.is_publisher) {
+            let e = quality.entry(n.label.clone()).or_default();
+            e.0 += n.layers_sum;
+            e.1 += n.layer_short;
+            e.2 += n.played;
+        }
+        for (l, (sum, short, played)) in quality {
+            let played = played.max(1) as f64;
+            facts.insert(
+                format!("layers_mean:{l}"),
+                serde_json::json!(sum as f64 / played),
+            );
+            facts.insert(
+                format!("layer_short:{l}"),
+                serde_json::json!(short as f64 / played),
+            );
+        }
         let mut active: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
         for n in k.nodes.iter().filter(|n| !n.is_publisher) {
             let e = active.entry(n.label.clone()).or_default();

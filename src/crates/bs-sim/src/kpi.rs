@@ -105,6 +105,8 @@ pub struct NodeStats {
     pub relay_reassignments: u64,
     /// Chunks played with fewer complete layers than the node subscribes to.
     pub layer_short: u64,
+    /// Sum of the complete layers of each chunk played.
+    pub layers_sum: u64,
     /// PUNCH_REQUESTs sent to referrers.
     pub punches_sent: u64,
     /// Identity rebinds to a reflected address.
@@ -307,6 +309,7 @@ impl Kpis {
                 ..
             } => {
                 s.played += 1;
+                s.layers_sum += *layers_complete as u64;
                 if layers_complete < layers_subscribed {
                     s.layer_short += 1;
                 }
