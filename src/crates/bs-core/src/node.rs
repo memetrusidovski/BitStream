@@ -425,6 +425,10 @@ impl Node {
     pub fn swarm(&self) -> &SwarmBuffer {
         &self.swarm
     }
+    /// Keep verified blocks in a store that many nodes of one process share.
+    pub fn set_block_store(&mut self, store: crate::swarm::BlockStore) {
+        self.swarm.set_store(store);
+    }
     /// Highest subscribed layer.
     /// The top layer the viewer was configured to want, before any shed.
     pub fn configured_top_layer(&self) -> u8 {
