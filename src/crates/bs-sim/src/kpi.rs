@@ -180,6 +180,8 @@ pub struct Kpis {
     pub consensus_evictions: Vec<bs_wire::NodeId>,
     /// Parents dropped because they attached and delivered no block.
     pub silent_parents: Vec<bs_wire::NodeId>,
+    /// Parents dropped because they pushed only a part of their tree.
+    pub thin_parents: Vec<bs_wire::NodeId>,
     /// Silent-parent drops by the state of the parent at the drop.
     pub silent_causes: std::collections::BTreeMap<String, u64>,
     /// No-session drops by frame type.
@@ -203,6 +205,7 @@ impl Kpis {
             accusation_drop_reasons: Default::default(),
             consensus_evictions: Vec::new(),
             silent_parents: Vec::new(),
+            thin_parents: Vec::new(),
             silent_causes: Default::default(),
             no_session_by_type: std::collections::BTreeMap::new(),
         }
@@ -343,6 +346,9 @@ impl Kpis {
                 s.parent_lost += 1;
                 if reason == "silent parent" {
                     self.silent_parents.push(*parent);
+                }
+                if reason == "thin parent" {
+                    self.thin_parents.push(*parent);
                 }
             }
             Event::RepairDone { duration_us, .. } => {

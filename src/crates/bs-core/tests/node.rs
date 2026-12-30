@@ -2476,6 +2476,55 @@ fn a_parent_that_delivers_nothing_is_dropped_and_not_asked_again() {
     );
 }
 
+/// A link toward the fourth node that loses every block but one in four.
+fn three_in_four_blocks_to_leaf(to: std::net::SocketAddr, s: &RaptorQSymbol) -> bool {
+    to == addr(4) && s.block.0 % 4 != 0
+}
+
+/// Ch3 §3.3.1: a parent that pushes some blocks passes the stall rule. The child
+/// drops the parent after three thin segments and does not ask it again.
+#[test]
+fn a_parent_that_pushes_a_part_of_its_tree_is_dropped_and_not_asked_again() {
+    let mut h = Harness::new();
+    let (r2, l) = leaf_under_a_silent_relay(&mut h);
+    h.drop_types.remove(&(r2, FrameType::RAPTORQ_SYMBOL));
+    h.drop_symbol_if = Some(three_in_four_blocks_to_leaf);
+    h.run_for(secs(1.0));
+    let attached = attached_at(&h, l);
+    h.run_for(secs(11.0));
+    let lost: Vec<(Instant, String)> = h
+        .events(l)
+        .into_iter()
+        .filter_map(|(t, e)| match e {
+            Event::ParentLost {
+                tree: 1, reason, ..
+            } => Some((t, reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost.len(), 1, "one drop, and no second attach: {lost:?}");
+    assert_eq!(lost[0].1, "thin parent");
+    let waited = lost[0].0.duration_since(attached);
+    assert!(
+        waited > secs(3.0) && waited < secs(7.0),
+        "three whole segments are judged: {waited:?}"
+    );
+    assert_eq!(seat_requests(&h, l, r2), 1, "the thin relay is not asked");
+}
+
+/// Ch3 §3.3.1: one segment lost on the link is no fault of the parent.
+#[test]
+fn a_parent_keeps_its_child_after_one_thin_segment() {
+    let mut h = Harness::new();
+    let (_p, _r, l) = chain_topology(&mut h);
+    h.drop_symbol_if = Some(segment_nine_to_leaf);
+    h.run_for(secs(10.0));
+    assert_eq!(
+        h.count_events(l, |e| matches!(e, Event::ParentLost { .. })),
+        0
+    );
+}
+
 /// Ch3 §3.3.1: a node that knows no other relay of the tree asks the silent parent
 /// again. The rule must not lock a node out of a tree with one relay.
 #[test]

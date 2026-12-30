@@ -110,6 +110,7 @@ honest group, through the per-group facts `psr:<label>` and `active_fraction:<la
 |---|---|
 | `free_riders` | Sign no receipt and serve no PULL (`behaviour = "freeloader"`) |
 | `leeches` | Sign every receipt and prove their rank, but forward no pushed block and serve no PULL (`behaviour = "leech"`) |
+| `tricklers` | Sign every receipt, but forward one block in four and serve no PULL (`behaviour = "trickle"`) |
 
 The facts `layers_mean:<label>` and `layer_short:<label>` give the mean count of
 complete layers per chunk played and the share of chunks played short of a layer.

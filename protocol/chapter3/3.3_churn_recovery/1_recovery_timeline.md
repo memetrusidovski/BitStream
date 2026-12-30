@@ -54,10 +54,17 @@ A heartbeat proves that a parent is alive. It does not prove that the parent for
 
 *   **Stall.** A parent that delivered before and pushes no block for one stall window ($2$ s) is lost for that tree. The child repairs as after an eviction.
 *   **Silent parent.** A parent that attaches and delivers no block for one stall window is lost for that tree. The child does not ask that parent for that tree again for the silent-parent cooldown ($60$ s).
+*   **Thin parent.** A parent that pushes less than $3/4$ of its tree in each of three consecutive segments is lost for that tree. The silent-parent cooldown applies to it at once.
 *   **No feed yet.** A parent that answered `ACCEPTED` with `PENDING` has three stall windows. `PENDING` means that the parent cannot push yet. Either its slot is still held by a drained child (Ch1 §1.2.2 *The Drain Path*), or no block came through its own seat in the tree.
 *   **Before the stream.** The window of a parent attached before the stream starts counts from the moment the child learns that the stream is live.
 
 **Why the child must judge.** A leech signs every receipt and proves its rank, and forwards nothing. The receipt deadline and rank preemption run on the parent's side and see an honest child. Only the leech's own children see the fault. Without the cooldown, a child picks the same leech again after each repair, because its probe answer still reports free slots.
+
+**How a child measures the share.** The share of segment $k$ is the count of symbols the parent pushed for the blocks of its tree in $k$, divided by $K = 16$ times the count of those blocks. At most $16$ symbols count for one block, so extra symbols of one block do not pay for another. A symbol of a block that the child already holds counts, so a parent that runs behind the PULL zone still earns its share. A child judges segment $k$ when its live edge reaches $k+2$. The first segment judged is the one after the segment in which the first block arrived.
+
+In simulation an honest parent pushed less than $0.7$ of its tree in at most $0.7\%$ of its segments, in each of seven scenarios with loss, churn, a slow downlink or a resize. The limit of $3/4$ in three segments in a row leaves room for one bad second.
+
+**When no share is judged.** A child judges no parent while a layout switch is pending, because blocks then move between trees. It also judges none while its own measured download link cannot carry its trees (Ch1 §1.1.5): that link loses the pushes of every parent.
 
 **The memory is local.** A node keys it by tree and NodeID and tells no peer. No peer can add an entry to it, so the rule cannot be turned against a third party.
 
@@ -65,11 +72,11 @@ A heartbeat proves that a parent is alive. It does not prove that the parent for
 
 **The notice buys time and one excuse.** It moves the wait from one stall window to three, counted from the attach. A parent that sent it and still delivers nothing is dropped then. The child remembers the parent for the cooldown and can ask it once more: a relay in a long repair is no leech. A second seat with no block inside the cooldown ends the excuse, with or without a notice. A leech that sends the notice each time costs a child two seats of three windows, then is not asked again. `PENDING` ends with the first block.
 
-**A parent that ends the link first is silent too.** A leech evicts a child that has no block to sign a receipt for. A parent that held the seat for one stall window with no block, and then evicts the child, times out or closes the session, goes into the same memory.
+**A parent that ends the link first is silent too.** A leech evicts a child that has no block to sign a receipt for. A parent that held the seat for one stall window with no block, and then evicts the child, times out or closes the session, goes into the same memory. A parent that ends the link after one or more thin segments goes in with one excuse, because its own feed can be the cause. A second such seat inside the cooldown ends the excuse.
 
 **A node is never locked out.** A node that knows no other relay of the tree, the source apart, asks a silent parent again. Each attempt then costs one stall window.
 
-**Limits.** A leech with a new NodeID is unknown again and costs each child one more stall window. The parent prefix cap (Ch2 §2.2.2) limits how many such parents one prefix supplies. A parent that pushes one block per stall window stays attached. The child repairs the rest by PULL from other peers, and this rule does not remove that parent.
+**Limits.** A leech with a new NodeID is unknown again and costs each child one more stall window. The parent prefix cap (Ch2 §2.2.2) limits how many such parents one prefix supplies. A parent that pushes just over $3/4$ of its tree stays attached, and the child repairs the rest by PULL. Such a parent keeps at most a quarter of the upload that its seat owes.
 
 ## Relationship to Tree Healing (Ch1 §1.2.3)
 

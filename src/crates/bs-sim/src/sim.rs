@@ -102,7 +102,12 @@ pub enum Behaviour {
     Collude,
     /// Signs receipts, forwards no pushed symbol and answers no PULL_REQUEST.
     Leech,
+    /// Signs receipts and forwards one block in `TRICKLE_PERIOD`.
+    Trickle,
 }
+
+/// A `trickle` node forwards one block of each run of this many blocks.
+const TRICKLE_PERIOD: u16 = 4;
 
 impl Behaviour {
     fn parse(s: &str) -> Self {
@@ -112,10 +117,12 @@ impl Behaviour {
             "freeloader" => Behaviour::Freeloader,
             "collude" => Behaviour::Collude,
             "leech" => Behaviour::Leech,
+            "trickle" => Behaviour::Trickle,
             _ => Behaviour::Honest,
         }
     }
-    fn drops(self, ty: FrameType) -> bool {
+    fn drops(self, frame: &Frame) -> bool {
+        let ty = frame.frame_type();
         match self {
             Behaviour::Honest => false,
             Behaviour::NoReceipts => ty == FrameType::PROOF_OF_UPLOAD,
@@ -127,6 +134,10 @@ impl Behaviour {
             Behaviour::Leech => {
                 ty == FrameType::RAPTORQ_SYMBOL || ty == FrameType::BLOCK_TRANSMISSION
             }
+            Behaviour::Trickle => match frame {
+                Frame::RaptorQSymbol(s) => s.block.0 % TRICKLE_PERIOD != 0,
+                _ => ty == FrameType::BLOCK_TRANSMISSION,
+            },
         }
     }
 }
@@ -911,7 +922,7 @@ impl Sim {
                     to,
                     &mut self.log,
                 );
-                if self.nodes[i].behaviour.drops(frame.frame_type()) {
+                if self.nodes[i].behaviour.drops(&frame) {
                     self.kpis.freeload_drops += 1;
                     return;
                 }

@@ -37,6 +37,7 @@ mod nat;
 mod pull;
 mod rank;
 mod resize;
+mod share;
 
 use audit::AuditState;
 use dht::DhtState;
@@ -46,6 +47,7 @@ use incentive::IncentiveState;
 pub use membership::MembershipState;
 pub use pull::PullState;
 use rank::RankState;
+use share::ShareState;
 
 /// What this node is.
 #[derive(Debug, Clone)]
@@ -167,6 +169,7 @@ pub struct Node {
     /// parent for that tree until then. A parent that reported no feed is only
     /// remembered the first time.
     silent_parents: BTreeMap<(u8, NodeId), (Instant, bool)>,
+    share: ShareState,
     /// `P_obs` of the diversity-relative prefix cap (Ch2 §2.2.2): the distinct /24 or
     /// /48 prefixes of session peers and of the sources of verified plain frames.
     observed_prefixes: BTreeSet<[u8; 8]>,
@@ -314,6 +317,7 @@ impl Node {
             passive: BTreeMap::new(),
             bad_peers: HashSet::new(),
             silent_parents: BTreeMap::new(),
+            share: ShareState::default(),
             observed_prefixes: BTreeSet::new(),
             source_record: None,
             discovery_inflight: false,
@@ -2614,6 +2618,20 @@ impl Node {
             let until = now + self.params.silent_parent_cooldown;
             self.silent_parents.insert(key, (until, shunned));
         }
+        // RULE: A thin parent goes into the same memory at once (Ch3 §3.3.1). A
+        //       parent that ends the link after a thin segment goes in with one
+        //       excuse: its own feed can be the cause.
+        // SECURITY: Without the second case, a leech evicts each child before the
+        //           last thin segment and takes the child back with a new count.
+        let thin_segments = self.share.thin_segments(tree);
+        if reason == "thin parent" || (ended_by_parent && thin_segments > 0) {
+            self.silent_parents.retain(|_, (until, _)| *until > now);
+            let key = (tree.0, p.node_id);
+            let shunned = reason == "thin parent" || self.silent_parents.contains_key(&key);
+            let until = now + self.params.silent_parent_cooldown;
+            self.silent_parents.insert(key, (until, shunned));
+        }
+        self.share.forget(tree);
         self.nat_parent_lost(tree, p.addr);
         self.maybe_close_session(p.addr);
         // RULE: A parent that leaves after STREAM_END is no loss. The publisher
@@ -3322,6 +3340,9 @@ impl Node {
             .and_then(|x| x.node_id)
             .unwrap_or(NodeId::ZERO);
         self.downlink_symbol(from, &s);
+        if self.is_any_parent(from) {
+            self.share_symbol(from, &s);
+        }
         if self.swarm.is_verified(s.segment, s.block) {
             if self.swarm.take_late_source(s.segment, s.block, s.esi) {
                 self.credit_late_source(from);
@@ -3815,6 +3836,9 @@ impl Node {
                     continue;
                 }
                 self.lose_parent(id, "silent parent");
+            }
+            for id in self.thin_parents() {
+                self.lose_parent(id, "thin parent");
             }
         }
         // Join deadlines.

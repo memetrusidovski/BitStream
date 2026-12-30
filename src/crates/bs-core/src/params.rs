@@ -107,6 +107,11 @@ pub struct Params {
     /// A silent parent attached and delivered no block for one stall window (Ch3
     /// §3.3.1, App B: 60 s).
     pub silent_parent_cooldown: Duration,
+    /// Smallest share of its tree that a parent must push in a segment (Ch3 §3.3.1,
+    /// App B: 0.75). A segment below the share is thin.
+    pub thin_share: f64,
+    /// Consecutive thin segments before a child drops the parent (App B: 3).
+    pub thin_segments: u8,
     /// Receipt age decay λ, 1/s (App B: 0.005).
     pub receipt_decay_lambda: f64,
     /// Receipts count toward the rate within this many segments of the live edge (App B: 60).
@@ -269,6 +274,8 @@ impl Default for Params {
             receipt_evict_after: 3,
             eviction_cooldown: Duration::from_secs(60),
             silent_parent_cooldown: Duration::from_secs(60),
+            thin_share: 0.75,
+            thin_segments: 3,
             receipt_decay_lambda: 0.005,
             rank_window_segments: 60,
             rank_preempt_margin: 1.25,

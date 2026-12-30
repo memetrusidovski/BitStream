@@ -1,0 +1,48 @@
+# Ch8 adversarial: a fifth of the swarm signs every receipt, but forwards one block in
+# four and serves no PULL. A trickler passes the receipt deadline and the stall rule.
+# Its children must see the thin push and drop it (Ch3 §3.3.1).
+seed = 17
+duration_s = 60.0
+forest_size = 3
+
+[publisher]
+upload_kbps = 100000
+
+[[viewers]]
+label = "honest"
+count = 60
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 12.0 }
+
+[[viewers]]
+label = "tricklers"
+count = 15
+class = "relay"
+upload_kbps = { min = 8000.0, max = 20000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 12.0 }
+behaviour = "trickle"
+
+[network]
+regions = 2
+
+[kpis]
+psr_max = 0.30
+# A viewer whose first parent is a trickler can wait for a second parent before its first
+# chunk, so the join limits are wider than in free_riders.
+sjl_mean_max_s = 5.5
+sjl_p95_max_s = 10.0
+active_fraction_min = 0.75
+repair_p95_max_s = 10.0
+
+[kpis.facts_max]
+# The same limit as in free_riders.
+"psr:honest" = 0.02
+# Chunks that honest viewers play short of a layer. With no thin-parent rule the
+# share is about 0.42.
+"layer_short:honest" = 0.35
+
+[kpis.facts_min]
+"active_fraction:honest" = 0.98

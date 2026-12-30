@@ -322,6 +322,11 @@ impl Node {
         Some(usable >= self.downlink_load_kbps(top) as f64)
     }
 
+    /// Whether the download link is measured and cannot carry the trees of this node.
+    pub(super) fn downlink_too_slow(&self) -> bool {
+        self.downlink_fits(self.top_layer) == Some(false)
+    }
+
     /// A chunk played: shed the top layer if the node's own link lost the data
     /// (Ch1 §1.1.5). `short` tells whether a steady chunk played short.
     pub(super) fn downlink_chunk(&mut self, short: Option<bool>) {
