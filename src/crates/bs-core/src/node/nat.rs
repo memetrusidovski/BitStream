@@ -315,6 +315,7 @@ impl Node {
         }
         // The relay is a child in every tree: the source pushes all M slices to it.
         let all = TreeSet::first_n(self.trees.len() as u8);
+        let srtt = self.child_rtt_guess(from);
         for t in &mut self.trees {
             t.children.insert(
                 from,
@@ -330,6 +331,12 @@ impl Node {
                     draining_until: None,
                     pending: false,
                     rank: 0.0,
+                    srtt,
+                    rttvar: srtt.div_by(2),
+                    rtt_measured: false,
+                    pings: 0,
+                    first_ping_at: self.now,
+                    last_ping_at: self.now,
                 },
             );
         }

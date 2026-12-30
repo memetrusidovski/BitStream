@@ -68,7 +68,95 @@ pub struct ChildLink {
     pub pending: bool,
     /// Rank the child proved at admission (Θ^rate / B); 0 without a proof.
     pub rank: f64,
+    /// Smoothed round trip to the child.
+    pub srtt: Duration,
+    /// Round-trip variation to the child.
+    pub rttvar: Duration,
+    /// Whether `srtt` holds a measured sample. An admission starts with an estimate.
+    pub rtt_measured: bool,
+    /// PINGs sent since the last packet from the child.
+    pub pings: u8,
+    /// When the first of those PINGs left.
+    pub first_ping_at: Instant,
+    /// When the latest of those PINGs left.
+    pub last_ping_at: Instant,
 }
+
+impl ChildLink {
+    /// Whether the child is silent for long enough to lose the slot (Ch3 §3.3.1).
+    ///
+    /// RULE: A child sends on no schedule, so silence alone proves nothing. The
+    ///       child must also leave `CHILD_PINGS_MIN` PINGs with no answer, and the
+    ///       first PING must be older than the round-trip part of `tau_evict`.
+    /// RULE: The child has `CHILD_EVICT_FACTOR` times `tau_evict`. The answer of a
+    ///       relay waits in its uplink queue behind the media that the relay sends.
+    ///       A child also sends one receipt each segment, so a live child is
+    ///       seldom silent for that long and seldom gets a PING.
+    ///
+    /// Args:
+    ///     now: Current time.
+    ///     tau_evict: Eviction timeout for the round trip to the child.
+    ///     tau_ping: Heartbeat interval.
+    pub fn timed_out(&self, now: Instant, tau_evict: Duration, tau_ping: Duration) -> bool {
+        let answer_wait = Duration(tau_evict.0.saturating_sub(tau_ping.0 * 2));
+        now.duration_since(self.last_rx) > tau_evict * CHILD_EVICT_FACTOR
+            && self.pings >= CHILD_PINGS_MIN
+            && now.duration_since(self.first_ping_at) >= answer_wait
+    }
+
+    /// Whether a liveness PING to the child is due.
+    ///
+    /// The first PING leaves after `CHILD_PING_FACTOR` times `tau_evict` of silence,
+    /// and one more follows each heartbeat interval until the child answers.
+    pub fn ping_due(&self, now: Instant, tau_evict: Duration, tau_ping: Duration) -> bool {
+        let silence = now.duration_since(self.last_rx);
+        silence > tau_evict * CHILD_PING_FACTOR
+            && (self.pings == 0 || now.duration_since(self.last_ping_at) >= tau_ping)
+    }
+
+    /// Count one liveness PING sent at `now`.
+    pub fn note_ping(&mut self, now: Instant) {
+        if self.pings == 0 {
+            self.first_ping_at = now;
+        }
+        self.pings = self.pings.saturating_add(1);
+        self.last_ping_at = now;
+    }
+
+    /// Record a packet from the child at `now`.
+    pub fn note_rx(&mut self, now: Instant) {
+        self.last_rx = now;
+        self.pings = 0;
+    }
+
+    /// Fold one round trip to the child into the estimator (RFC 6298 weights).
+    pub fn rtt_sample(&mut self, sample: Duration) {
+        if !self.rtt_measured {
+            self.rtt_measured = true;
+            self.srtt = sample;
+            self.rttvar = sample.div_by(2);
+            return;
+        }
+        let diff = if sample > self.srtt {
+            sample - self.srtt
+        } else {
+            self.srtt - sample
+        };
+        self.rttvar = Duration((self.rttvar.0 * 3 + diff.0) / 4);
+        self.srtt = Duration((self.srtt.0 * 7 + sample.0) / 8);
+    }
+}
+
+/// Unanswered PINGs before a silent child can lose its slot.
+pub const CHILD_PINGS_MIN: u8 = 2;
+/// Multiple of τ_evict that a child can stay silent before it loses its slot.
+pub const CHILD_EVICT_FACTOR: u64 = 4;
+/// Multiple of τ_evict of silence after which the parent sends PINGs to a child.
+///
+/// WHY: The segment period is twice the floor of τ_evict, and a child sends one
+///      receipt each segment. A PING before that silence goes to every live child
+///      and changes nothing.
+pub const CHILD_PING_FACTOR: u64 = 3;
 
 /// State of one tree at this node.
 #[derive(Debug)]
@@ -396,6 +484,12 @@ mod tests {
             draining_until: None,
             pending: false,
             rank,
+            srtt: Duration::from_millis(10),
+            rttvar: Duration::from_millis(5),
+            rtt_measured: true,
+            pings: 0,
+            first_ping_at: Instant::ZERO,
+            last_ping_at: Instant::ZERO,
         }
     }
 
@@ -563,5 +657,72 @@ mod tests {
         t.children.clear();
         t.depth = 5;
         assert_eq!(t.guard_depth(), 5);
+    }
+
+    const TAU_PING: Duration = Duration::from_millis(100);
+    const TAU_EVICT: Duration = Duration::from_millis(500);
+
+    fn at(ms: u64) -> Instant {
+        Instant(ms * 1000)
+    }
+
+    #[test]
+    fn a_silent_child_is_pinged_after_three_tau_evict_and_then_each_heartbeat_interval() {
+        let mut c = child(1, NodeId([1; 32]), false, 0.0);
+        assert!(!c.ping_due(at(1_500), TAU_EVICT, TAU_PING));
+        assert!(c.ping_due(at(1_501), TAU_EVICT, TAU_PING));
+        c.note_ping(at(1_501));
+        assert!(!c.ping_due(at(1_550), TAU_EVICT, TAU_PING));
+        assert!(c.ping_due(at(1_601), TAU_EVICT, TAU_PING));
+    }
+
+    #[test]
+    fn a_child_that_answers_no_ping_loses_the_slot_at_four_tau_evict() {
+        let mut c = child(1, NodeId([1; 32]), false, 0.0);
+        c.note_ping(at(1_501));
+        c.note_ping(at(1_601));
+        assert!(!c.timed_out(at(2_000), TAU_EVICT, TAU_PING));
+        assert!(c.timed_out(at(2_001), TAU_EVICT, TAU_PING));
+    }
+
+    #[test]
+    fn silence_alone_evicts_no_child() {
+        let mut c = child(1, NodeId([1; 32]), false, 0.0);
+        // No PING left: the node did not ask, so the silence proves nothing.
+        assert!(!c.timed_out(at(5_000), TAU_EVICT, TAU_PING));
+        c.note_ping(at(5_000));
+        assert!(!c.timed_out(at(5_050), TAU_EVICT, TAU_PING));
+        // The second PING is out, but the first one is too recent for an answer.
+        c.note_ping(at(5_100));
+        assert!(!c.timed_out(at(5_200), TAU_EVICT, TAU_PING));
+        assert!(c.timed_out(at(5_300), TAU_EVICT, TAU_PING));
+    }
+
+    #[test]
+    fn a_packet_from_the_child_starts_the_count_again() {
+        let mut c = child(1, NodeId([1; 32]), false, 0.0);
+        c.note_ping(at(1_501));
+        c.note_ping(at(1_601));
+        c.note_rx(at(1_900));
+        assert_eq!(c.pings, 0);
+        assert!(!c.timed_out(at(3_800), TAU_EVICT, TAU_PING));
+        assert!(!c.ping_due(at(3_400), TAU_EVICT, TAU_PING));
+        assert!(c.ping_due(at(3_401), TAU_EVICT, TAU_PING));
+    }
+
+    #[test]
+    fn a_far_child_has_one_round_trip_to_answer_the_first_ping() {
+        let mut c = child(1, NodeId([1; 32]), false, 0.0);
+        c.rtt_measured = false;
+        c.rtt_sample(Duration::from_millis(400));
+        assert_eq!(c.srtt, Duration::from_millis(400));
+        assert_eq!(c.rttvar, Duration::from_millis(200));
+        // tau_evict = 2 * 100 + 400 + 4 * 200 = 1400 ms.
+        let tau_evict = Duration::from_millis(1400);
+        // A late first PING: the answer has tau_evict less two heartbeat intervals.
+        c.note_ping(at(5_500));
+        c.note_ping(at(5_600));
+        assert!(!c.timed_out(at(6_699), tau_evict, TAU_PING));
+        assert!(c.timed_out(at(6_700), tau_evict, TAU_PING));
     }
 }

@@ -12,6 +12,7 @@ To ensure uniform behavior across different implementations, the protocol define
 | Stall window | $2$ | s | A parent that pushes no verified block in a tree for this long is lost for that tree. A parent that answered `PENDING` and never delivered has three windows (Ch3 §3.3.1) |
 | Silent-parent cooldown | $60$ | s | A child does not ask a parent again, for the same tree, that attached and delivered no block for one stall window. The memory is local, by tree and NodeID (Ch3 §3.3.1) |
 | Thin parent | $3/4$ in $3$ segments | share | A parent that pushes less than this share of its tree in each of three consecutive segments is lost for that tree, and the silent-parent cooldown applies (Ch3 §3.3.1) |
+| Child eviction | $4\,\tau_{\text{evict}}$ | ms | A parent sends a `PING` to a child after $3\,\tau_{\text{evict}}$ of silence from it and every $\tau_{\text{ping}}$ after that. It removes the child after this much silence with two or more `PING`s unanswered (Ch3 §3.3.1) |
 | Source pacing | $\le 1/2$ | chunk period | A chunk's symbols leave the source spread over at most half the 250 ms chunk period (Ch3 §3.3.2) |
 | Receipt deadline | $1$ | segment | A child's receipt for segment $k$, tree $m$ is due before the parent sends the first block of segment $k+2$; choke at the next TFT cycle, evict after 3 consecutive unreceipted segments (Ch5 §5.2.1) |
 | Receipt ban cooldown | $60$ | s | A child evicted for missed receipts gets no tree slot from that parent for this long. The ban names the NodeID and the public `/24` or `/48` prefix (Ch5 §5.2.1) |

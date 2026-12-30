@@ -800,6 +800,76 @@ fn relay_in_repair_waits_behind_a_child_that_can_relay_the_tree() {
     assert!(a.pending, "the handover stays sequential");
 }
 
+/// Ch3 §3.3.1: a packet from the NodeID of a child counts for its child link at any
+/// address. A peer that two networks observe at two addresses keeps its slot.
+#[test]
+fn a_packet_from_another_address_of_the_child_counts_as_liveness() {
+    let mut h = Harness::new();
+    let p = addr(1);
+    h.add_publisher(p, 8000, 1);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    let (child, other) = (addr(8), addr(7));
+    let child_id = relay_id_for(TreeId(1), 0);
+    let neighbor = |tree: TreeId| {
+        Frame::Neighbor(Neighbor {
+            sender: child_id,
+            priority: Priority::Low,
+            tree_id: tree,
+            node_class: NodeClass::Relay,
+            assigned_trees: TreeSet::EMPTY,
+        })
+    };
+    h.open_session_from(p, child, child_id);
+    h.inject(p, child, Channel::Control, neighbor(TreeId(1)));
+    let admitted = h.now;
+    h.run_for(secs(0.3));
+    assert_eq!(h.node(p).trees()[0].children[&child].last_rx, admitted);
+    h.open_session_from(p, other, child_id);
+    h.inject(p, other, Channel::Control, neighbor(TreeId::NONE));
+    assert_eq!(h.node(p).trees()[0].children[&child].last_rx, h.now);
+}
+
+/// Ch3 §3.3.1: a parent PINGs a silent child and removes it after four τ_evict
+/// with no answer. A dead child does not hold the slot until the session closes.
+#[test]
+fn silent_child_loses_its_slot_at_four_tau_evict() {
+    let mut h = Harness::new();
+    let (p, v) = pub_and_viewer(&mut h);
+    h.run_for(secs(3.0));
+    let timeouts = |h: &Harness| {
+        h.events(p)
+            .into_iter()
+            .filter(|(_, e)| matches!(e, Event::ChildRemoved { reason, .. } if reason == "timeout"))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        timeouts(&h).is_empty(),
+        "a child that answers keeps its slot"
+    );
+    let t0 = h.now;
+    h.drop_from.insert(v);
+    h.run_for(secs(3.0));
+    let removed = timeouts(&h);
+    assert_eq!(removed.len(), 3, "the child held a slot in every tree");
+    let after = removed[0].0.duration_since(t0);
+    assert!(
+        after >= h.params.tau_evict_floor * 4 && after < Duration::from_millis(2400),
+        "removed after {after} of silence"
+    );
+    assert!(h.node(p).trees().iter().all(|t| t.children.is_empty()));
+    let told = sends_of(&h, p, FrameType::DISCONNECT)
+        .into_iter()
+        .filter(|(t, to, f, _)| {
+            *t >= t0
+                && *to == v
+                && matches!(f, Frame::Disconnect(d) if d.reason == DisconnectReason::Eviction)
+        })
+        .count();
+    assert_eq!(told, 3, "a live child learns of the cut and repairs");
+}
+
 /// Ch1 §1.1.5 §5.3 and §1.2.4 §4.2.2: two consecutive failed join rounds for a
 /// tree shed that layer and every layer above it; the base layer is never shed
 /// and the node still reaches ACTIVE.

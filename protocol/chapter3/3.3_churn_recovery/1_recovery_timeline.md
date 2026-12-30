@@ -27,7 +27,7 @@ At scale, thousands of users join and leave every minute. Standard TCP timeout b
 
 ## Silence Is Not Evidence; Heartbeats Are
 
-Media arrival is bursty by nature — a chunk's blocks arrive, then nothing until the next chunk — so "no video for 100 ms" cannot by itself mean anything. Two rules make the timeline sound:
+Media arrival is bursty by nature — a chunk's blocks arrive, then nothing until the next chunk — so "no video for 100 ms" cannot by itself mean anything. Two rules make the timeline sound, and a third applies it to the children of a parent:
 
 1.  **The parent keeps the channel warm.** A parent that has sent nothing to a child for $\tau_{\text{ping}}$ sends a heartbeat (a QUIC `PING` frame, or the protocol `PING` on the control stream). A healthy connection therefore never shows more than $\tau_{\text{ping}}$ of silence, whatever the media pattern, and the child's probe at $\tau_{\text{ping}}$ fires only when a heartbeat was actually lost (UDP loss of one packet, $1$–$2\%$) or the parent is gone.
 2.  **The eviction timeout follows the path.** The child's `PING` cannot be answered in less than one RTT, so a fixed $200$ ms deadline declares every parent more than $100$ ms away dead on its first lost heartbeat — intercontinental, satellite and jittery cellular paths, most links at $N = 10^6$. The deadline is instead taken from the connection's own QUIC RTT estimator:
@@ -45,6 +45,20 @@ Media arrival is bursty by nature — a chunk's blocks arrive, then nothing unti
     **The floor is $500$ ms because hosts and networks pause.** An earlier draft set it at $200$ ms. A real host stalls that long for reasons that kill no parent: a scheduler pause, a Wi-Fi roam, a route change. Every parent of the node then looks silent at once, and the node tears down a healthy forest position in every tree. A run of $105$ viewers on two machines logged $91$ such evictions in $80$ s at the $200$ ms floor and none at $500$ ms, with fewer starved chunks. A node also restarts the silence window of each parent when it did not itself run for more than $\tau_{\text{ping}}$: the packets of that gap wait unread, and the node cannot judge silence across it.
 
     The headline is therefore **about half a second on short paths and about one second on the worst intercontinental ones**, not a flat 250 ms. The last column is what the PULL zone of Ch4 §4.3.1 has to cover, and is why that zone widens with the path's RTT.
+
+3.  **The parent drops a child that stops answering.** A child sends on no schedule, so its silence alone proves nothing. After $3\,\tau_{\text{evict}}$ with no packet from a child, the parent sends it a `PING`, and one more every $\tau_{\text{ping}}$ until a packet arrives. The parent removes the child from tree $T_m$ when all three conditions hold:
+
+    *   no packet from the child for $4\,\tau_{\text{evict}}$ of the path to that child;
+    *   two or more `PING`s to the child are out with no answer;
+    *   the first of them left at least $\tau_{\text{evict}} - 2\,\tau_{\text{ping}}$ ago.
+
+    A packet counts for every child link of the NodeID that sent it, at any address. The packet is a signed `PING` or `PONG`, or any frame on a session that proved the NodeID. One peer can show two addresses (Ch2 §2.1.3).
+
+    The parent sends `DISCONNECT(TreeID = m, EVICTION)`, so a live child repairs at once, and it sets no cooldown. It takes $SRTT$ and $RTTVAR$ from its own `PING`/`PONG` round trips, measured from the oldest `PING` with no answer. Before the first sample it assumes the longest round trip it measured to any peer. A parent that did not run for more than $\tau_{\text{ping}}$ restarts the window of each child, as a child does for each parent.
+
+    Without this rule the slot of a crashed child stays taken until the transport closes the session, $15$ s in the reference node. The orphans of the same crash ask for a parent $\tau_{\text{evict}}$ after it, and each survivor still counts its dead children. A simulated swarm of $80$ viewers lost half its peers at once, with the session timeout at $15$ s. The rule cut the median repair from $2.8$ s to $1.6$ s and the starved chunks of the survivors by $14\,\%$.
+
+    **A child gets four times the time a parent gets.** Two facts set the factors. The answer of a relay leaves through its uplink, behind the media it forwards. A child sends one receipt for each segment, and the segment period is $2\,\tau_{\text{evict}}$ at the floor. A live child is then seldom silent for $3\,\tau_{\text{evict}}$, and the rule sends it no `PING`. Two shorter settings failed in simulation. A deadline of $\tau_{\text{evict}}$ cut $6$ live children in each of two runs, one of them a relay with a full uplink queue. A deadline of $2\,\tau_{\text{evict}}$ with a `PING` after $\tau_{\text{evict}}$ still cut up to $7$ in a $10$-minute run. Its `PING`s to live children were a fifth of all `PING`s. With the factors above, $50$ runs over ten NAT and long-path scenarios cut no live child.
 
 The source, whose output is the whole forest's input, additionally **paces** each chunk's symbols over at most half the chunk period (§3.3.2) so that the tree carries a near-continuous flow rather than four bursts per second; this also keeps every relay's XDP token bucket (Ch7 §7.2) inside its burst allowance.
 

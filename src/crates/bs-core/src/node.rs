@@ -556,11 +556,15 @@ impl Node {
         let idle = now.duration_since(self.now);
         self.now = now;
         // RULE: A node that did not run for longer than τ_ping cannot judge silence.
-        //       The packets of the gap wait unread, so each parent gets a new window.
+        //       The packets of the gap wait unread, so each parent and each child
+        //       gets a new window.
         if idle > self.params.tau_ping {
             for t in &mut self.trees {
                 if let Some(p) = t.parent.as_mut() {
                     p.last_rx = now;
+                }
+                for c in t.children.values_mut() {
+                    c.note_rx(now);
                 }
             }
         }
@@ -610,6 +614,7 @@ impl Node {
                     }
                     self.note_rtt(rtt);
                     self.parent_rtt_sample(peer, rtt);
+                    self.child_rtt_sample(peer, rtt);
                     // RULE: The transport reports a smoothed round trip. Its samples
                     //       barely differ, so the variance they yield falls toward
                     //       zero and τ_evict falls with it. Keep the variance at
@@ -2139,6 +2144,7 @@ impl Node {
                     && (self.cfg.upload_kbps as f64) < 10.0 * b_m * omega
                     && !self.prestream();
                 let rank_new = self.peer_rank(from);
+                let srtt = self.child_rtt_guess(from);
                 let t = &mut self.trees[idx];
                 t.tell_depth(depth, false);
                 t.children.insert(
@@ -2155,6 +2161,12 @@ impl Node {
                         draining_until: None,
                         pending,
                         rank: rank_new,
+                        srtt,
+                        rttvar: srtt.div_by(2),
+                        rtt_measured: false,
+                        pings: 0,
+                        first_ping_at: self.now,
+                        last_ping_at: self.now,
                     },
                 );
                 let (children, k_v) = (t.children.len(), t.k_v);
@@ -2719,7 +2731,18 @@ impl Node {
     /// `None`: the session already proved the peer.
     fn note_alive(&mut self, from: PeerAddr, id: Option<NodeId>) {
         let now = self.now;
+        // RULE: A sign of life from a NodeID counts for each child link of that
+        //       NodeID, at any address. One peer can show two addresses.
+        // SECURITY: The NodeID comes from a signed frame or from the session.
+        let proved = id.or_else(|| self.sessions.get(&from).and_then(|s| s.node_id));
         for t in &mut self.trees {
+            if let Some(i) = proved {
+                for c in t.children.values_mut() {
+                    if c.node_id == i && c.addr != from {
+                        c.note_rx(now);
+                    }
+                }
+            }
             if let Some(p) = t.parent.as_mut() {
                 if p.addr == from && id.is_none_or(|i| i == p.node_id) {
                     p.last_rx = now;
@@ -2733,8 +2756,27 @@ impl Node {
             }
             if let Some(c) = t.children.get_mut(&from) {
                 if id.is_none_or(|i| i == c.node_id) {
-                    c.last_rx = now;
+                    c.note_rx(now);
                 }
+            }
+        }
+    }
+
+    /// Round trip to assume for a new child before a PONG measures the path.
+    ///
+    /// WHY: The estimate sets the eviction timeout of the child. The node takes the
+    ///      longest recent round trip to any peer, so a far child keeps its slot.
+    pub(super) fn child_rtt_guess(&self, addr: PeerAddr) -> Duration {
+        self.session_rtt(addr)
+            .or_else(|| self.rtt_window.iter().copied().max())
+            .unwrap_or(self.params.tau_evict_floor)
+    }
+
+    /// Fold one round trip into the estimator of every child link to `from`.
+    fn child_rtt_sample(&mut self, from: PeerAddr, sample: Duration) {
+        for t in &mut self.trees {
+            if let Some(c) = t.children.get_mut(&from) {
+                c.rtt_sample(sample);
             }
         }
     }
@@ -2969,6 +3011,9 @@ impl Node {
                 let rtt = self.now.duration_since(t0);
                 if rtt < RTT_SAMPLE_MAX {
                     self.note_rtt(rtt);
+                    // WHY: `ping_sent` holds the oldest PING with no answer. With
+                    //      several PINGs in flight the sample is never too short.
+                    self.child_rtt_sample(from, rtt);
                 }
             }
             self.note_observed(from, p.reflected);
@@ -4024,24 +4069,55 @@ impl Node {
             });
             self.maybe_close_session(addr);
         }
-        // Children: heartbeat when idle.
-        let mut hb: Vec<(TreeId, PeerAddr, NodeId)> = Vec::new();
+        // RULE: A child that stays silent and answers no PING loses its slot
+        //       (Ch3 §3.3.1). A dead child would hold the slot until the transport
+        //       closes the session. The orphans of a crash then find no free slot.
+        let mut silent: Vec<(TreeId, PeerAddr)> = Vec::new();
+        for t in &self.trees {
+            for c in t.children.values() {
+                if c.timed_out(now, self.params.tau_evict(c.srtt, c.rttvar), tau_ping) {
+                    silent.push((t.id, c.addr));
+                }
+            }
+        }
+        for (tree, addr) in silent {
+            // A live child learns of the cut at once and repairs.
+            let f = Disconnect {
+                sender: self.identity.node_id(),
+                reason: DisconnectReason::Eviction,
+                tree_id: tree,
+            };
+            self.send(addr, Channel::Tree(tree), Frame::Disconnect(f), None);
+            self.remove_child_from_tree(tree, addr, "timeout");
+        }
+        // Children: heartbeat when idle, and a PING to a child that is silent.
+        let mut hb: Vec<(TreeId, PeerAddr, NodeId, bool)> = Vec::new();
         for t in &mut self.trees {
             for c in t.children.values_mut() {
-                if now.duration_since(c.last_tx) >= tau_ping {
+                let idle = now.duration_since(c.last_tx) >= tau_ping;
+                let tau_evict = self.params.tau_evict(c.srtt, c.rttvar);
+                if idle || c.ping_due(now, tau_evict, tau_ping) {
                     c.last_tx = now;
-                    hb.push((t.id, c.addr, c.node_id));
+                    hb.push((t.id, c.addr, c.node_id, idle));
                 }
             }
         }
         let mut sent: BTreeSet<PeerAddr> = BTreeSet::new();
-        for (tree, addr, id) in hb {
+        for (tree, addr, id, idle) in hb {
             if sent.insert(addr) {
                 self.send_ping(addr);
-                self.emit(Event::Heartbeat {
-                    tree: tree.0,
-                    to: id,
-                });
+                // One PING serves every link to the address.
+                for t in &mut self.trees {
+                    if let Some(c) = t.children.get_mut(&addr) {
+                        c.note_ping(now);
+                    }
+                }
+                if idle {
+                    self.emit(Event::Heartbeat {
+                        tree: tree.0,
+                        to: id,
+                    });
+                }
             }
         }
         self.check_active();
