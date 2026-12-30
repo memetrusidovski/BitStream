@@ -1,0 +1,47 @@
+# 5000 viewers on a stream of one third of the reference bitrate, with uploads of one
+# third. Each peer then feeds as many children as in scale_600, for a third of the
+# simulated media. A lower bitrate is no gain: a layer needs one 16 KiB block in
+# each chunk. Control overhead reads about three times too high, so it has no limit
+# here. Not a gate: the limits are a first estimate.
+seed = 1
+duration_s = 120.0
+forest_size = 3
+[[ladder]]
+label = "L0"
+bitrate_kbps = 500
+[[ladder]]
+label = "L1"
+bitrate_kbps = 500
+[[ladder]]
+label = "L2"
+bitrate_kbps = 1000
+[publisher]
+upload_kbps = 16667
+[[viewers]]
+label = "relays"
+count = 3750
+class = "relay"
+upload_kbps = { min = 2667.0, max = 10000.0 }
+join_s = { min = 1.0, max = 30.0 }
+[[viewers]]
+label = "leaves"
+count = 1250
+class = "leaf"
+upload_kbps = { min = 333.0, max = 1000.0 }
+top_layer = 1
+join_s = { min = 5.0, max = 30.0 }
+[[events]]
+kind = "kill_fraction"
+at_s = 70.0
+fraction = 0.2
+class = "relay"
+[network]
+regions = 4
+[kpis]
+psr_max = 0.02
+sjl_mean_max_s = 6.0
+sjl_p95_max_s = 10.0
+active_fraction_min = 0.95
+repair_median_max_s = 3.0
+repair_p95_max_s = 10.0
+cdo_max = 1.0
