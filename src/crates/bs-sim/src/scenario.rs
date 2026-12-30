@@ -266,7 +266,8 @@ pub struct NetworkSpec {
     pub max_queue_ms: f64,
     /// Session open cost, in RTTs.
     pub session_open_rtts: f64,
-    /// QUIC idle timeout after which a dead peer's sessions close, s.
+    /// QUIC idle timeout after which the sessions of a dead peer close, s.
+    /// The default is the idle timeout of the node (`bs-node`, `tls.rs`).
     pub idle_timeout_s: f64,
     /// Discovery round trip, ms.
     pub discovery_rtt_ms: f64,
@@ -292,7 +293,7 @@ impl Default for NetworkSpec {
             loss: 0.0,
             max_queue_ms: 500.0,
             session_open_rtts: 1.5,
-            idle_timeout_s: 1.0,
+            idle_timeout_s: 15.0,
             discovery_rtt_ms: 60.0,
             packet_overhead: 60,
             symmetric_cone_punch: 1.0,

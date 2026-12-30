@@ -1,0 +1,32 @@
+# 80 viewers on 8 Mbps uplinks. The 40 that joined first hold the top of every
+# tree and leave within 0.5 s. Not a gate: the limits are a first estimate.
+seed = 1
+duration_s = 300.0
+forest_size = 3
+[publisher]
+upload_kbps = 20000
+[[viewers]]
+label = "first"
+count = 40
+class = "relay"
+upload_kbps = { min = 8000.0, max = 8000.0 }
+top_layer = 2
+join_s = { min = 1.0, max = 5.0 }
+leave_s = { min = 262.0, max = 262.5 }
+[[viewers]]
+label = "second"
+count = 40
+class = "relay"
+upload_kbps = { min = 8000.0, max = 8000.0 }
+top_layer = 2
+join_s = { min = 38.0, max = 42.0 }
+[network]
+regions = 1
+loss = 0.0
+[kpis]
+psr_max = 0.02
+sjl_mean_max_s = 6.5
+sjl_p95_max_s = 13.0
+active_fraction_min = 0.9
+repair_median_max_s = 5.0
+repair_p95_max_s = 90.0
