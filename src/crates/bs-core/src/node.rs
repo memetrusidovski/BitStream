@@ -17,7 +17,7 @@ use bs_wire::{
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-use crate::forest::{ChildLink, ParentLink, TreeState};
+use crate::forest::{ChildLink, ParentLink, ToldDepth, TreeState};
 use crate::io::{Channel, Command, Event, Input, Output, PeerAddr};
 use crate::join::{Candidate, JoinState, JoinStats, ProbeResult};
 use crate::params::Params;
@@ -1292,7 +1292,7 @@ impl Node {
         let has_children = !self.trees[tree.index()].children.is_empty();
         let has_parent = self.trees[tree.index()].parent.is_some();
         let migrating = self.trees[tree.index()].migrating;
-        let own_depth = self.trees[tree.index()].guard_depth();
+        let own_depth = self.trees[tree.index()].guard_depth(self.now);
         let mut scored: Vec<(PeerRecord, f64, u8, f64)> = Vec::new();
         let mut saturated: Vec<(PeerRecord, f64, u8, f64)> = Vec::new();
         let mut saw_warming = false;
@@ -1669,7 +1669,7 @@ impl Node {
         //       earlier detach is stale during a warm repair or a migration.
         // RULE: The depth that the children hold counts if it is smaller. A node that
         //       moved deeper and forwarded no block has a subtree with the old depth.
-        let was_depth = self.trees[idx].guard_depth();
+        let was_depth = self.trees[idx].guard_depth(self.now);
         let descendant_risk = !self.trees[idx].children.is_empty()
             && was_depth != u8::MAX
             && a.hop_depth > was_depth
@@ -2140,7 +2140,6 @@ impl Node {
                     && !self.prestream();
                 let rank_new = self.peer_rank(from);
                 let t = &mut self.trees[idx];
-                t.tell_depth(depth, false);
                 t.children.insert(
                     from,
                     ChildLink {
@@ -2155,6 +2154,7 @@ impl Node {
                         draining_until: None,
                         pending,
                         rank: rank_new,
+                        told: ToldDepth::new(depth),
                     },
                 );
                 let (children, k_v) = (t.children.len(), t.k_v);
@@ -3602,6 +3602,7 @@ impl Node {
                 continue;
             }
             served += 1;
+            self.trees[idx].tell_depth(addr, depth, self.now);
             self.send(
                 *addr,
                 Channel::Tree(vb.tree),
@@ -3616,9 +3617,6 @@ impl Node {
                     not_before,
                 );
             }
-        }
-        if served > 0 {
-            self.trees[idx].tell_depth(depth, true);
         }
         served
     }

@@ -42,6 +42,54 @@ pub struct ParentLink {
     pub rank_shown: bool,
 }
 
+/// Time for a new depth to pass through the subtree of a child.
+///
+/// WHY: The depth moves down one level with each forwarded block. A node on the way
+///      that gets no block for one stall window loses its parent.
+pub const DEPTH_SETTLE: Duration = Duration::from_secs(2);
+
+/// The depth of this node that one child, and the subtree of the child, can hold.
+#[derive(Debug, Clone, Copy)]
+pub struct ToldDepth {
+    /// Depth sent last.
+    depth: u8,
+    /// Smallest depth sent before that, which counts until `until`.
+    before: u8,
+    until: Instant,
+}
+
+impl ToldDepth {
+    /// Start with the depth in the ACCEPTED of the child.
+    pub fn new(depth: u8) -> Self {
+        Self {
+            depth,
+            before: u8::MAX,
+            until: Instant::ZERO,
+        }
+    }
+
+    /// Record a new depth sent to the child. `u8::MAX` (unknown) changes nothing.
+    fn tell(&mut self, depth: u8, now: Instant) {
+        if depth == u8::MAX || depth == self.depth {
+            return;
+        }
+        if depth > self.depth {
+            self.before = self.lowest(now);
+            self.until = now + DEPTH_SETTLE;
+        }
+        self.depth = depth;
+    }
+
+    /// Smallest depth that a node of the subtree can still hold.
+    fn lowest(&self, now: Instant) -> u8 {
+        if now < self.until {
+            self.depth.min(self.before)
+        } else {
+            self.depth
+        }
+    }
+}
+
 /// A child we serve in one tree.
 #[derive(Debug, Clone)]
 pub struct ChildLink {
@@ -68,6 +116,8 @@ pub struct ChildLink {
     pub pending: bool,
     /// Rank the child proved at admission (Θ^rate / B); 0 without a proof.
     pub rank: f64,
+    /// Depth of this node that the child holds, for the cycle guard.
+    pub told: ToldDepth,
 }
 
 /// State of one tree at this node.
@@ -87,12 +137,6 @@ pub struct TreeState {
     pub depth: u8,
     /// Depth held before the parent was lost (cycle guard while children remain).
     pub last_depth: u8,
-    /// Smallest depth that a child can still hold from this node (`u8::MAX` = none).
-    ///
-    /// WHY: A child learns the depth from ACCEPTED and from each forwarded block. A
-    ///      node that moves deeper and forwards nothing leaves its subtree with the
-    ///      old depth, and the cycle guard compares depths.
-    pub told_depth: u8,
     /// Last pushed block verified from the current parent (data-stall detection).
     pub last_block_at: Option<Instant>,
     /// A probe round for a shallower parent is in progress (Ch1 §1.2.3 migration).
@@ -150,7 +194,6 @@ impl TreeState {
             children: BTreeMap::new(),
             depth: u8::MAX,
             last_depth: u8::MAX,
-            told_depth: u8::MAX,
             last_block_at: None,
             migrating: false,
             avoid_parent: None,
@@ -252,34 +295,28 @@ impl TreeState {
 
     /// Depth for the cycle guard: a candidate deeper than this can be a descendant.
     ///
+    /// RULE: The depth that a child holds counts if it is smaller than the depth of
+    ///       this node. A child learns the depth from ACCEPTED and from each block
+    ///       forwarded to it. A PENDING child gets no block and keeps the old depth.
+    ///
     /// Returns `u8::MAX` if the node never held a depth in this tree.
-    pub fn guard_depth(&self) -> u8 {
+    pub fn guard_depth(&self, now: Instant) -> u8 {
         let held = if self.depth != u8::MAX {
             self.depth
         } else {
             self.last_depth
         };
-        if self.children.is_empty() {
-            held
-        } else {
-            held.min(self.told_depth)
-        }
+        self.children
+            .values()
+            .map(|c| c.told.lowest(now))
+            .fold(held, u8::min)
     }
 
-    /// Record the depth that an ACCEPTED or a forwarded block gives to children.
-    ///
-    /// Args:
-    ///     depth: Depth sent. `u8::MAX` (unknown) changes nothing.
-    ///     to_all: True if every child receives the depth (a forwarded block).
-    pub fn tell_depth(&mut self, depth: u8, to_all: bool) {
-        if depth == u8::MAX {
-            return;
+    /// Record that a block forwarded to `child` gave it the depth `depth`.
+    pub fn tell_depth(&mut self, child: &PeerAddr, depth: u8, now: Instant) {
+        if let Some(c) = self.children.get_mut(child) {
+            c.told.tell(depth, now);
         }
-        self.told_depth = if to_all || self.children.is_empty() {
-            depth
-        } else {
-            self.told_depth.min(depth)
-        };
     }
 
     /// Lowest-ranked child that rank preemption can take, with its rank.
@@ -396,6 +433,7 @@ mod tests {
             draining_until: None,
             pending: false,
             rank,
+            told: ToldDepth::new(u8::MAX),
         }
     }
 
@@ -537,31 +575,62 @@ mod tests {
         assert_eq!(t.probe_state(false, false), bs_wire::TreeState::Warming);
     }
 
+    fn told(t: &mut TreeState, i: u16, depth: u8) {
+        let mut c = child(i, NodeId([i as u8; 32]), false, 0.0);
+        c.told = ToldDepth::new(depth);
+        t.children.insert(addr(i), c);
+    }
+
     #[test]
     fn the_cycle_guard_keeps_the_depth_that_the_children_hold() {
+        let at = |ms: u64| Instant(ms * 1000);
         let mut t = TreeState::new(TreeId(1));
         t.depth = 1;
-        t.tell_depth(1, false);
-        t.children
-            .insert(addr(1), child(1, NodeId([1; 32]), false, 0.0));
-        t.tell_depth(1, true);
-        assert_eq!(t.guard_depth(), 1);
-        // Two repairs under parents that deliver no block: the children hold depth 1.
+        told(&mut t, 1, 1);
+        assert_eq!(t.guard_depth(at(0)), 1);
+        // Two repairs under parents that deliver no block: the child holds depth 1.
         t.depth = 2;
-        assert_eq!(t.guard_depth(), 1);
+        assert_eq!(t.guard_depth(at(0)), 1);
         t.depth = u8::MAX;
         t.last_depth = 3;
-        assert_eq!(t.guard_depth(), 1);
-        // A forwarded block gives every child the new depth.
+        assert_eq!(t.guard_depth(at(0)), 1);
+        // A forwarded block gives the child the new depth. The subtree of the child
+        // gets the depth later.
         t.depth = 3;
-        t.tell_depth(3, true);
-        assert_eq!(t.guard_depth(), 3);
-        // ACCEPTED reaches one child only.
-        t.depth = 2;
-        t.tell_depth(2, false);
-        assert_eq!(t.guard_depth(), 2);
+        t.tell_depth(&addr(1), 3, at(100));
+        assert_eq!(t.guard_depth(at(100)), 1);
+        assert_eq!(t.guard_depth(at(2_099)), 1);
+        assert_eq!(t.guard_depth(at(2_100)), 3);
         t.children.clear();
         t.depth = 5;
-        assert_eq!(t.guard_depth(), 5);
+        assert_eq!(t.guard_depth(at(2_100)), 5);
+    }
+
+    #[test]
+    fn a_child_that_gets_no_block_holds_the_guard_at_the_old_depth() {
+        let at = |ms: u64| Instant(ms * 1000);
+        let mut t = TreeState::new(TreeId(1));
+        t.depth = 3;
+        told(&mut t, 1, 3);
+        told(&mut t, 2, 3);
+        // The node moves to depth 5 and forwards to the first child only.
+        t.depth = 5;
+        t.tell_depth(&addr(1), 5, at(0));
+        assert_eq!(t.guard_depth(at(10_000)), 3);
+        t.tell_depth(&addr(2), 5, at(10_000));
+        assert_eq!(t.guard_depth(at(12_000)), 5);
+    }
+
+    #[test]
+    fn two_moves_down_in_one_settle_time_keep_the_smallest_depth() {
+        let at = |ms: u64| Instant(ms * 1000);
+        let mut d = ToldDepth::new(2);
+        d.tell(4, at(0));
+        d.tell(6, at(1_500));
+        assert_eq!(d.lowest(at(3_000)), 2);
+        assert_eq!(d.lowest(at(3_500)), 6);
+        // A smaller depth counts at once.
+        d.tell(3, at(3_600));
+        assert_eq!(d.lowest(at(3_600)), 3);
     }
 }
