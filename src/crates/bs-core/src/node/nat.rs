@@ -19,7 +19,7 @@ use bs_wire::{
 
 use super::Node;
 use crate::dht::prefix_key;
-use crate::forest::{ChildLink, ParentLink};
+use crate::forest::{ChildLink, ParentLink, ToldDepth};
 use crate::io::{Channel, Event, Output, PeerAddr};
 use crate::join::JoinState;
 use crate::time::{Duration, Instant};
@@ -337,6 +337,7 @@ impl Node {
                     pings: 0,
                     first_ping_at: self.now,
                     last_ping_at: self.now,
+                    told: ToldDepth::new(t.depth),
                 },
             );
         }

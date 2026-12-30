@@ -220,6 +220,17 @@ pub enum ManifestVerdict {
     UnknownMatrix,
 }
 
+/// Returns the copy of a verified block to keep. The arguments are the segment, the
+/// block index and the verified bytes. The returned bytes must equal the bytes given.
+#[derive(Clone)]
+pub struct BlockStore(pub std::sync::Arc<dyn Fn(u32, u16, Bytes) -> Bytes + Send + Sync>);
+
+impl std::fmt::Debug for BlockStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BlockStore")
+    }
+}
+
 /// The node's media buffer.
 #[derive(Debug)]
 pub struct SwarmBuffer {
@@ -242,6 +253,8 @@ pub struct SwarmBuffer {
     chunk_period: Duration,
     retain: Duration,
     window_ahead: u32,
+    /// Shared store of verified blocks. `None`: this buffer keeps its own copy.
+    store: Option<BlockStore>,
 }
 
 #[derive(Debug, Default)]
@@ -267,7 +280,13 @@ impl SwarmBuffer {
             chunk_period: params.chunk_period,
             retain: params.tau_retain,
             window_ahead: params.manifest_window_ahead,
+            store: None,
         }
+    }
+
+    /// Keep verified blocks in `store`. Many nodes in one process then hold one copy.
+    pub fn set_store(&mut self, store: BlockStore) {
+        self.store = Some(store);
     }
 
     fn deadline_for(&self, seg: SegmentSeq, chunk: u8, now: Instant) -> Instant {
@@ -588,6 +607,7 @@ impl SwarmBuffer {
         seg: SegmentSeq,
         idx: BlockIndex,
     ) -> Result<Option<VerifiedBlock>, (MediaError, Option<NodeId>)> {
+        let store = self.store.clone();
         let Some(cb) = self.chunk_mut(seg, idx.chunk()) else {
             return Ok(None);
         };
@@ -633,6 +653,10 @@ impl SwarmBuffer {
             *suppliers = Suppliers::default();
             return Err((e, who));
         }
+        let bytes = match &store {
+            Some(s) => s.0(seg.0, idx.0, bytes),
+            None => bytes,
+        };
         cb.blocks[j] = BlockSlot::Verified {
             bytes: bytes.clone(),
             siblings: siblings.clone(),
@@ -763,6 +787,7 @@ impl SwarmBuffer {
         siblings: Vec<Hash>,
         from: NodeId,
     ) -> Result<Option<VerifiedBlock>, (MediaError, Option<NodeId>)> {
+        let store = self.store.clone();
         let Some(cb) = self.chunk_mut(seg, idx.chunk()) else {
             return Ok(None);
         };
@@ -794,6 +819,10 @@ impl SwarmBuffer {
                 ..
             } if collector.count() > 0 => Some((K_BLOCK - collector.source_count()) as u16),
             _ => None,
+        };
+        let padded = match &store {
+            Some(s) => s.0(seg.0, idx.0, padded),
+            None => padded,
         };
         cb.blocks[j] = BlockSlot::Verified {
             bytes: padded.clone(),

@@ -2,9 +2,11 @@
 //! network model, the discovery oracle and the media source.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 
+use bs_core::swarm::BlockStore;
 use bs_core::{
     Channel, Command, Duration, Event, Input, Instant, Lifecycle, Node, NodeConfig, Output, Params,
     Role,
@@ -202,6 +204,35 @@ pub struct Sim {
     pub started: usize,
     end: Instant,
     scripted_done: Vec<bool>,
+    blocks: BlockStore,
+}
+
+/// Segments behind the newest one that the shared block store keeps. The value is
+/// above the time for which a node keeps a segment.
+const STORE_SEGMENTS: u32 = 20;
+
+/// A block store with one copy of each block for the whole swarm.
+///
+/// PERFORMANCE: Each viewer keeps about 11 s of the stream. With one copy per viewer
+///              the blocks take most of the memory of a large run.
+fn shared_blocks() -> BlockStore {
+    let held: Mutex<BTreeMap<(u32, u16), Bytes>> = Mutex::default();
+    BlockStore(Arc::new(move |segment, block, bytes| {
+        let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = held.get(&(segment, block)) {
+            // A node can hold other bytes for the same index after a publisher restart.
+            return if *b == bytes { b.clone() } else { bytes };
+        }
+        held.insert((segment, block), bytes.clone());
+        let newest = held.last_key_value().map_or(0, |((s, _), _)| *s);
+        while held
+            .first_key_value()
+            .is_some_and(|((s, _), _)| s + STORE_SEGMENTS < newest)
+        {
+            held.pop_first();
+        }
+        bytes
+    }))
 }
 
 /// One /24 per node: prefix-keyed rules (eviction and optimistic cooldowns, Ch5
@@ -305,6 +336,7 @@ impl Sim {
             started: 0,
             end,
             scripted_done: vec![false; scenario.events.len()],
+            blocks: shared_blocks(),
             nodes: Vec::new(),
             addr_index: HashMap::new(),
             ip_index: HashMap::new(),
@@ -389,8 +421,9 @@ impl Sim {
         }
     }
 
-    fn push_node(&mut self, node: Node, addr: SocketAddr, label: String) -> NodeIdx {
+    fn push_node(&mut self, mut node: Node, addr: SocketAddr, label: String) -> NodeIdx {
         let idx = self.nodes.len();
+        node.set_block_store(self.blocks.clone());
         self.addr_index.insert(addr, idx);
         self.ip_index.insert(addr.ip(), idx);
         self.nodes.push(SimNode {
