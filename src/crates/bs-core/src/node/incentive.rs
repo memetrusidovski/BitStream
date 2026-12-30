@@ -70,6 +70,76 @@ struct ChildReceipts {
     credit_us: u64,
     /// When `credit_us` was last topped up.
     credit_at: Instant,
+    /// Segments with a block pushed to the child, not older than the oldest
+    /// segment a later check can name.
+    pushed: BTreeSet<u32>,
+}
+
+impl ChildReceipts {
+    /// Start the count of a child at segment `seg`.
+    fn new(seg: u32, now: Instant) -> Self {
+        Self {
+            // WHY: The admission segment is partial in most cases. The first receipt
+            //      due is for the first full segment after the admission.
+            last_receipted: seg,
+            checked_up_to: seg,
+            missed: 0,
+            credit_us: 0,
+            credit_at: now,
+            pushed: BTreeSet::new(),
+        }
+    }
+
+    /// Move the deadline check up to segment `seg`, which the parent pushes now.
+    ///
+    /// Args:
+    ///     seg: Segment of the block that the parent pushes to the child.
+    ///     grace: Extra segments that the path to the child adds to the deadline.
+    ///     now: Current time.
+    ///     segment_us: Length of one segment, µs.
+    ///
+    /// Returns:
+    ///     The count of consecutive misses if the check counted a new miss.
+    fn advance(&mut self, seg: u32, grace: u32, now: Instant, segment_us: u64) -> Option<u8> {
+        self.pushed.insert(seg);
+        // RULE: The check moves one segment per segment of time. A parent that
+        //       catches up after a join or a repair pushes several segments in one
+        //       second. Counted by segment number alone, a child admitted a second
+        //       ago then missed three receipts and was evicted.
+        // The credit holds two segments at most: one for the steady pace and one so
+        // that a check a moment early is not put off by a whole segment.
+        self.credit_us =
+            (self.credit_us + now.duration_since(self.credit_at).as_micros()).min(2 * segment_us);
+        self.credit_at = now;
+        let allowed = (self.credit_us / segment_us.max(1)) as u32;
+        let seg = seg.min(self.checked_up_to.saturating_add(allowed));
+        if seg <= self.checked_up_to {
+            return None;
+        }
+        self.credit_us -= (seg - self.checked_up_to) as u64 * segment_us;
+        let mut newly_missed = None;
+        for k in (self.checked_up_to + 1)..=seg {
+            let due = k.saturating_sub(2 + grace);
+            if due == 0 {
+                continue;
+            }
+            // RULE: A segment with no block pushed to the child owes no receipt. A
+            //       parent that lost its own feed pushes nothing for some segments.
+            // RULE: A receipt is late only after a later segment reached the child.
+            //       The first block of that segment is what makes the child sign.
+            let asked = self.pushed.range(due + 1..k).next().is_some();
+            if self.last_receipted >= due {
+                self.missed = 0;
+            } else if asked && self.pushed.contains(&due) {
+                self.missed = self.missed.saturating_add(1);
+                newly_missed = Some(self.missed);
+            }
+        }
+        self.checked_up_to = seg;
+        let oldest = seg.saturating_sub(2 + RECEIPT_GRACE_MAX);
+        self.pushed = self.pushed.split_off(&oldest);
+        newly_missed
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +159,9 @@ pub struct IncentiveState {
     delivered: BTreeMap<(u32, u8, PeerAddr), Delivered>,
     /// Keys already receipted: a second receipt for a key would be an equivocation.
     issued: BTreeSet<(u32, u8, PeerAddr)>,
+    /// Symbols a parent pushed for a block this node already held, as a bitmap of
+    /// ESIs by (segment, block, parent). `DUP_VOID` marks a symbol that did not match.
+    dup_pushed: BTreeMap<(u32, u16, PeerAddr), u32>,
     link_loss: BTreeMap<PeerAddr, VecDeque<(Instant, i32, u16)>>,
     pull_ingress: BTreeMap<PeerAddr, VecDeque<(Instant, u32)>>,
     /// Providers that have unchoked us (we only ask these).
@@ -132,6 +205,10 @@ const RECEIPT_GRACE_RTT: crate::time::Duration = crate::time::Duration::from_mil
 const RECEIPT_GRACE_MAX: u32 = 3;
 /// Verified keys held at once.
 const KNOWN_KEYS_MAX: usize = 1024;
+/// Mark of a duplicate push with a source symbol that differs from the block held.
+const DUP_VOID: u32 = u32::MAX;
+/// Segments behind the live edge for which duplicate pushes are still counted.
+const DUP_SEGMENTS: u32 = 8;
 
 /// Parity for a reported loss byte (Ch4 §4.2.2).
 pub fn parity_for_loss(loss_byte: u8) -> u16 {
@@ -299,27 +376,104 @@ impl Node {
 
     // ------------------------------------------------------------------ downloader: issuing receipts
 
-    /// A block verified: remember who delivered it, and its link loss, for the receipt.
-    pub(super) fn note_delivered(&mut self, vb: &VerifiedBlock, from: PeerAddr, via_pull: bool) {
-        let tree = if via_pull { 0 } else { vb.tree.0 };
-        let Some(bit) = ProofOfUpload::bit(vb.index.chunk(), vb.index.j()) else {
-            return;
+    /// Set the bit of one block in the receipt that `from` gets for the segment.
+    ///
+    /// Returns false if the receipt for the segment already went out.
+    fn credit_block(
+        &mut self,
+        segment: u32,
+        tree: u8,
+        index: bs_wire::BlockIndex,
+        from: PeerAddr,
+    ) -> bool {
+        let Some(bit) = ProofOfUpload::bit(index.chunk(), index.j()) else {
+            return false;
         };
         // RULE: One receipt per (segment, tree, provider). A block that arrives after
         //       that receipt went out is not receipted again (Ch5 §5.2.1).
-        if self.incentive.issued.contains(&(vb.segment.0, tree, from)) {
-            return;
+        if self.incentive.issued.contains(&(segment, tree, from)) {
+            return false;
         }
         let d = self
             .incentive
             .delivered
-            .entry((vb.segment.0, tree, from))
+            .entry((segment, tree, from))
             .or_default();
         if d.bitmap[bit / 8] & (0x80 >> (bit % 8)) == 0 {
             d.bitmap[bit / 8] |= 0x80 >> (bit % 8);
             d.blocks += 1;
         }
-        d.chunks = d.chunks.max(vb.index.chunk() + 1);
+        d.chunks = d.chunks.max(index.chunk() + 1);
+        true
+    }
+
+    /// A parent pushed a symbol of a block that this node already holds.
+    ///
+    /// RULE: A receipt covers each block that the parent delivered on its tree. A block
+    ///       that the child held from another path counts too (Ch5 §5.2.1). A parent
+    ///       that runs late is otherwise never paid, and its child reads as a free rider.
+    /// SECURITY: The credit needs `K_BLOCK` symbols, the cost of the block, and each
+    ///           source symbol must match the block held. A parent gains nothing
+    ///           from a part of a block or from false bytes.
+    ///
+    /// Args:
+    ///     from: Parent that pushed the symbol.
+    ///     tree: Tree in which `from` is the parent and which carries the block.
+    ///     s: The symbol.
+    ///     held: Verified bytes of the block.
+    ///
+    /// Returns:
+    ///     True at the symbol that completes the duplicate block.
+    pub(super) fn note_duplicate_symbol(
+        &mut self,
+        from: PeerAddr,
+        tree: TreeId,
+        s: &bs_wire::frames::RaptorQSymbol,
+        held: &Bytes,
+    ) -> bool {
+        let edge = self.swarm.live_edge.0;
+        if s.segment.0.saturating_add(DUP_SEGMENTS) < edge {
+            return false;
+        }
+        let esi = s.esi as usize;
+        let matches = esi >= K_BLOCK
+            || held
+                .get(esi * bs_wire::consts::SYMBOL_SIZE..(esi + 1) * bs_wire::consts::SYMBOL_SIZE)
+                .is_some_and(|b| b == &s.payload[..]);
+        let seen = self
+            .incentive
+            .dup_pushed
+            .entry((s.segment.0, s.block.0, from))
+            .or_insert(0);
+        if *seen == DUP_VOID {
+            return false;
+        }
+        if !matches {
+            *seen = DUP_VOID;
+            return false;
+        }
+        let before = seen.count_ones();
+        *seen |= 1 << (esi.min(30) as u32);
+        // An ESI above 30 shares one bit, so the count never runs ahead of the symbols.
+        let complete = before < K_BLOCK as u32 && seen.count_ones() >= K_BLOCK as u32;
+        if self.incentive.dup_pushed.len() > 4096 {
+            let floor = edge.saturating_sub(DUP_SEGMENTS);
+            self.incentive
+                .dup_pushed
+                .retain(|(seg, _, _), _| *seg >= floor);
+        }
+        if complete && self.credit_block(s.segment.0, tree.0, s.block, from) {
+            self.flush_receipts_before(s.segment.0, false);
+        }
+        complete
+    }
+
+    /// A block verified: remember who delivered it, and its link loss, for the receipt.
+    pub(super) fn note_delivered(&mut self, vb: &VerifiedBlock, from: PeerAddr, via_pull: bool) {
+        let tree = if via_pull { 0 } else { vb.tree.0 };
+        if !self.credit_block(vb.segment.0, tree, vb.index, from) {
+            return;
+        }
         // The loss belongs to the tree parent that pushed the block, also when a
         // PULL provider finished it.
         let pusher = if via_pull {
@@ -540,21 +694,23 @@ impl Node {
         });
         // Deadline bookkeeping for tree receipts.
         if tree.is_tree() {
-            let e = self
-                .incentive
-                .child_receipts
-                .entry((tree.0, from))
-                .or_insert(ChildReceipts {
-                    last_receipted: seg,
-                    checked_up_to: seg,
-                    missed: 0,
-                    credit_us: 0,
-                    credit_at: self.now,
-                });
-            if seg >= e.last_receipted {
-                e.last_receipted = seg;
-                e.missed = 0;
-                self.incentive.deadline_missed.remove(&from);
+            // RULE: Only a child of the tree has a count. A receipt that arrives
+            //       after the child left must not start a count with no end.
+            let is_child = self
+                .trees
+                .get(tree.index())
+                .is_some_and(|t| t.children.contains_key(&from));
+            if is_child {
+                let e = self
+                    .incentive
+                    .child_receipts
+                    .entry((tree.0, from))
+                    .or_insert(ChildReceipts::new(seg, self.now));
+                if seg >= e.last_receipted {
+                    e.last_receipted = seg;
+                    e.missed = 0;
+                    self.incentive.deadline_missed.remove(&from);
+                }
             }
             self.apply_loss_report(from, tree, loss);
         }
@@ -652,50 +808,13 @@ impl Node {
         let now = self.now;
         let segment_us =
             self.params.chunk_period.as_micros() * bs_wire::consts::CHUNKS_PER_SEGMENT as u64;
-        let e = self
+        let newly_missed = self
             .incentive
             .child_receipts
             .entry((tree.0, child))
-            .or_insert(ChildReceipts {
-                // The admission segment is usually partial: the first receipt due is
-                // for the first full segment after it.
-                last_receipted: seg,
-                checked_up_to: seg,
-                missed: 0,
-                credit_us: 0,
-                credit_at: now,
-            });
-        // RULE: The check moves one segment per segment of time. A parent that
-        //       catches up after a join or a repair pushes several segments in one
-        //       second. Counted by segment number alone, a child admitted a second
-        //       ago then missed three receipts and was evicted.
-        // The credit holds two segments at most: one for the steady pace and one so
-        // that a check a moment early is not put off by a whole segment.
-        e.credit_us =
-            (e.credit_us + now.duration_since(e.credit_at).as_micros()).min(2 * segment_us);
-        e.credit_at = now;
-        let allowed = (e.credit_us / segment_us.max(1)) as u32;
-        let seg = seg.min(e.checked_up_to.saturating_add(allowed));
-        if seg <= e.checked_up_to {
-            return true;
-        }
-        e.credit_us -= (seg - e.checked_up_to) as u64 * segment_us;
-        let mut newly_missed = 0u8;
-        for k in (e.checked_up_to + 1)..=seg {
-            let due = k.saturating_sub(2 + grace);
-            if due == 0 {
-                continue;
-            }
-            if e.last_receipted >= due {
-                e.missed = 0;
-            } else {
-                e.missed = e.missed.saturating_add(1);
-                newly_missed = e.missed;
-            }
-        }
-        e.checked_up_to = seg;
-        let missed = e.missed;
-        if newly_missed > 0 {
+            .or_insert(ChildReceipts::new(seg, now))
+            .advance(seg, grace, now, segment_us);
+        if let Some(missed) = newly_missed {
             self.incentive.deadline_missed.insert(child);
             let id = self
                 .trees
@@ -717,17 +836,7 @@ impl Node {
                 self.send(child, Channel::Control, Frame::Disconnect(f), None);
                 self.incentive.deadline_evictions += 1;
                 self.incentive.child_receipts.remove(&(tree.0, child));
-                // Recorded against the identity and the prefix (Ch5 §5.2.1): a fresh
-                // NodeID is ~10 ms of CPU, an address prefix is not.
-                let until = self.now + self.params.eviction_cooldown;
-                if id != NodeId::ZERO {
-                    self.incentive.evicted_ids.insert(id, until);
-                }
-                if prefix_counts(child.ip()) {
-                    self.incentive
-                        .evicted_prefixes
-                        .insert(prefix_key(child.ip()), until);
-                }
+                self.record_receipt_ban(child, (id != NodeId::ZERO).then_some(id));
                 self.remove_child_from_tree(tree, child, "receipt deadline");
                 return false;
             }
@@ -745,6 +854,22 @@ impl Node {
                 .incentive
                 .evicted_prefixes
                 .contains_key(&prefix_key(from.ip()))
+    }
+
+    /// Refuse `child` and its public prefix a tree slot for the eviction cooldown.
+    ///
+    /// SECURITY: The ban names the prefix too (Ch5 §5.2.1). A new NodeID costs about
+    ///           10 ms of CPU. A new public prefix costs an address.
+    fn record_receipt_ban(&mut self, child: PeerAddr, id: Option<NodeId>) {
+        let until = self.now + self.params.eviction_cooldown;
+        if let Some(id) = id {
+            self.incentive.evicted_ids.insert(id, until);
+        }
+        if prefix_counts(child.ip()) {
+            self.incentive
+                .evicted_prefixes
+                .insert(prefix_key(child.ip()), until);
+        }
     }
 
     /// Forget the receipt bookkeeping of a child that left one tree.
@@ -1159,5 +1284,79 @@ pub(super) fn prefix_counts(ip: std::net::IpAddr) -> bool {
             let first = v6.segments()[0];
             !(v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEGMENT_US: u64 = 1_000_000;
+
+    fn at(seconds: u64) -> Instant {
+        Instant::ZERO + crate::time::Duration::from_secs(seconds)
+    }
+
+    /// Push segments `from..=to`, one per second, with no receipt.
+    fn push(e: &mut ChildReceipts, from: u32, to: u32) -> Vec<Option<u8>> {
+        (from..=to)
+            .map(|k| e.advance(k, 0, at(k as u64), SEGMENT_US))
+            .collect()
+    }
+
+    #[test]
+    fn a_pushed_segment_with_no_receipt_is_a_miss() {
+        let mut e = ChildReceipts::new(10, at(10));
+        e.pushed.insert(10);
+        // Segment 11 is due at the push of segment 13.
+        assert_eq!(
+            push(&mut e, 11, 15),
+            [None, None, Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(e.missed, 3);
+    }
+
+    #[test]
+    fn a_segment_never_pushed_owes_no_receipt() {
+        let mut e = ChildReceipts::new(10, at(10));
+        e.pushed.insert(10);
+        assert_eq!(push(&mut e, 11, 11), [None]);
+        e.last_receipted = 11;
+        // The parent pushes nothing of segments 12 to 14: it had no feed.
+        assert_eq!(push(&mut e, 15, 18), [None, None, None, None]);
+        assert_eq!(e.checked_up_to, 16, "the check passed the gap");
+        assert_eq!(e.missed, 0, "the gap is no miss");
+        // Segment 15 was pushed and has no receipt.
+        assert_eq!(push(&mut e, 19, 19), [Some(1)]);
+    }
+
+    #[test]
+    fn a_receipt_is_not_late_before_a_later_segment_was_pushed() {
+        let mut e = ChildReceipts::new(10, at(10));
+        e.pushed.insert(10);
+        assert_eq!(push(&mut e, 11, 11), [None]);
+        e.last_receipted = 10;
+        // The parent skips segment 12. The child has no block that ends segment 11.
+        assert_eq!(push(&mut e, 13, 13), [None]);
+        assert_eq!(e.missed, 0);
+        // Segment 13 reached the child, and the receipt for it stays out.
+        assert_eq!(push(&mut e, 14, 16), [None, Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn a_later_receipt_clears_the_debt() {
+        let mut e = ChildReceipts::new(10, at(10));
+        e.pushed.insert(10);
+        assert_eq!(push(&mut e, 11, 13), [None, None, Some(1)]);
+        e.last_receipted = 12;
+        assert_eq!(push(&mut e, 14, 14), [None]);
+        assert_eq!(e.missed, 0);
+    }
+
+    #[test]
+    fn the_pushed_set_stays_small() {
+        let mut e = ChildReceipts::new(10, at(10));
+        push(&mut e, 11, 200);
+        assert!(e.pushed.len() <= 3 + RECEIPT_GRACE_MAX as usize);
     }
 }

@@ -11,6 +11,7 @@ To ensure uniform behavior across different implementations, the protocol define
 | $\tau_{\text{evict}}$ | $\max(500,\ 2\tau_{\text{ping}} + SRTT + 4\,RTTVAR)$ | ms | Parent declared dead after this much total silence, from the connection's QUIC RTT estimator; the $500$ ms floor holds up to about 250 ms RTT (Ch3 §3.3) |
 | Source pacing | $\le 1/2$ | chunk period | A chunk's symbols leave the source spread over at most half the 250 ms chunk period (Ch3 §3.3.2) |
 | Receipt deadline | $1$ | segment | A child's receipt for segment $k$, tree $m$ is due before the parent sends the first block of segment $k+2$; choke at the next TFT cycle, evict after 3 consecutive unreceipted segments (Ch5 §5.2.1) |
+| Receipt ban cooldown | $60$ | s | A child evicted for missed receipts gets no tree slot from that parent for this long. The ban names the NodeID and the public `/24` or `/48` prefix (Ch5 §5.2.1) |
 | $\tau_{\text{tft}}$ | $500$ | ms | Tit-for-Tat unchoking evaluation cycle |
 | $\tau_{\text{gossip}}$ | $1000$ | ms | Buffer state bitfield gossip interval (peer-to-peer exchange) |
 | $\tau_{\text{sched}}$ | $100$ | ms | Buffer scheduler / reactive PULL evaluation cycle (Ch4 §4.3.3) — distinct from $\tau_{\text{gossip}}$ |

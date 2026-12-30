@@ -3203,6 +3203,7 @@ impl Node {
             if self.swarm.take_late_source(s.segment, s.block, s.esi) {
                 self.credit_late_source(from);
             }
+            self.on_duplicate_symbol(from, &s);
             return;
         }
         let ready = self
@@ -3211,6 +3212,33 @@ impl Node {
         if ready {
             self.try_verify(s.segment, s.block, Some(from));
         }
+    }
+
+    /// Count a pushed symbol of a block that is already verified (Ch5 §5.2.1).
+    fn on_duplicate_symbol(&mut self, from: PeerAddr, s: &RaptorQSymbol) {
+        // RULE: Only the push of a tree parent counts. A PULL answer for a block
+        //       already held is a wasted request, not a delivery.
+        if self.pull_asked(from, s.segment, s.block) {
+            return;
+        }
+        let Some(tree) = self
+            .swarm
+            .chunk(s.segment, s.block.chunk())
+            .and_then(|c| c.tree_of.get(s.block.j() as usize).copied())
+        else {
+            return;
+        };
+        let is_parent = self.trees.get(tree.index()).is_some_and(|t| {
+            t.parent.as_ref().is_some_and(|p| p.addr == from)
+                || t.old_parent.as_ref().is_some_and(|p| p.addr == from)
+        });
+        if !is_parent {
+            return;
+        }
+        let Some((held, _)) = self.swarm.block_with_proof(s.segment, s.block) else {
+            return;
+        };
+        self.note_duplicate_symbol(from, tree, s, &held);
     }
 
     fn try_verify(&mut self, seg: SegmentSeq, idx: bs_wire::BlockIndex, from: Option<PeerAddr>) {
@@ -3821,6 +3849,7 @@ impl Node {
             }
         }
         for (addr, tree, id) in expired {
+            self.forget_child_receipts_in(tree, addr);
             self.trees[tree.index()].children.remove(&addr);
             self.release_pending(tree);
             // Sent on the tree's stream: scoped to this tree, the session stays up.

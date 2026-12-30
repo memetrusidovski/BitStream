@@ -2356,3 +2356,55 @@ fn viewer_observed_at_two_addresses_satisfies_both_observers() {
         );
     }
 }
+
+/// A link toward the leaf of `chain_topology` that loses every symbol of segment 9.
+fn segment_nine_to_leaf(to: std::net::SocketAddr, s: &RaptorQSymbol) -> bool {
+    to == addr(3) && s.segment.0 == 9
+}
+
+/// Ch5 §5.2.1: a receipt covers a block that the parent pushed on its tree, also if
+/// the child already held the block. A child that repaired a segment by PULL and
+/// then gets the late push signs a tree receipt for the blocks it held.
+#[test]
+fn a_late_push_of_a_block_already_held_is_receipted() {
+    let mut h = Harness::new();
+    let (_p, r, l) = chain_topology(&mut h);
+    h.drop_symbol_if = Some(segment_nine_to_leaf);
+    h.run_for(secs(8.0));
+    let held = h.count_events(l, |e| matches!(e, Event::BlockPulled { segment: 9, .. }));
+    assert!(
+        held >= 3,
+        "the leaf repaired segment 9 by PULL: {held} blocks"
+    );
+    let tree_receipt = |h: &Harness| {
+        h.events(l).into_iter().find_map(|(_, e)| match e {
+            Event::ReceiptIssued {
+                tree: 1,
+                segment: 9,
+                blocks,
+                ..
+            } => Some(blocks as usize),
+            _ => None,
+        })
+    };
+    assert_eq!(tree_receipt(&h), None, "no push of segment 9 arrived");
+    // The push of segment 9 arrives late, after the repair.
+    h.drop_symbol_if = None;
+    let late: Vec<Frame> = h
+        .sends(r)
+        .into_iter()
+        .filter(|(_, to, _, f, _)| {
+            *to == l && matches!(f, Frame::RaptorQSymbol(s) if s.segment.0 == 9)
+        })
+        .map(|(_, _, _, f, _)| f)
+        .collect();
+    for f in late {
+        h.inject(l, r, Channel::Datagram, f);
+    }
+    h.run_for(secs(2.0));
+    assert!(
+        tree_receipt(&h).is_some_and(|blocks| blocks >= held),
+        "the tree receipt names the blocks held: {:?} of {held}",
+        tree_receipt(&h)
+    );
+}
