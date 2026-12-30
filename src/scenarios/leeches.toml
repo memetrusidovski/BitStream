@@ -39,7 +39,7 @@ active_fraction_min = 0.75
 repair_p95_max_s = 10.0
 
 [kpis.facts_max]
-# The same limit as in free_riders. No rule meets it yet: see baselines/known.json.
+# The same limit as in free_riders.
 "psr:honest" = 0.02
 
 [kpis.facts_min]

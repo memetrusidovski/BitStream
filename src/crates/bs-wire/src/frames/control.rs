@@ -110,7 +110,8 @@ pub struct Accepted {
     pub tree_id: TreeId,
     /// Acceptor's hop depth in `tree_id`; joiner sets its own to `hop_depth + 1`.
     pub hop_depth: u8,
-    /// Bit 0 `PENDING`: slot granted but still held by a draining child.
+    /// Bit 0 `PENDING`: slot granted, and the acceptor cannot push yet. A draining
+    /// child still holds the slot, or the acceptor has no feed of the tree.
     pub pending: bool,
 }
 impl Accepted {

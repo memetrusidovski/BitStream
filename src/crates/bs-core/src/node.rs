@@ -162,6 +162,11 @@ pub struct Node {
     passive: BTreeMap<NodeId, PeerRecord>,
     /// Peers that delivered blocks failing verification; never chosen again this run.
     bad_peers: HashSet<NodeId>,
+    /// Parents that attached in a tree and delivered no block, by tree and NodeID.
+    /// The value is the end of the memory, and whether this node does not ask the
+    /// parent for that tree until then. A parent that reported no feed is only
+    /// remembered the first time.
+    silent_parents: BTreeMap<(u8, NodeId), (Instant, bool)>,
     /// `P_obs` of the diversity-relative prefix cap (Ch2 §2.2.2): the distinct /24 or
     /// /48 prefixes of session peers and of the sources of verified plain frames.
     observed_prefixes: BTreeSet<[u8; 8]>,
@@ -240,6 +245,9 @@ pub struct Node {
     record_edge: SegmentSeq,
 }
 
+/// Time with no pushed block after which a parent is lost for a tree (App B).
+const STALL_WINDOW: Duration = Duration::from_secs(2);
+
 impl Node {
     /// Create a node whose keypair derives from `cfg.seed` and the port. Solves the
     /// static puzzle at `params.c1`.
@@ -305,6 +313,7 @@ impl Node {
             sessions: BTreeMap::new(),
             passive: BTreeMap::new(),
             bad_peers: HashSet::new(),
+            silent_parents: BTreeMap::new(),
             observed_prefixes: BTreeSet::new(),
             source_record: None,
             discovery_inflight: false,
@@ -1038,6 +1047,20 @@ impl Node {
             .filter(|r| !prefix_full(r))
             .copied()
             .collect();
+        // RULE: Do not ask a silent parent of this tree again until its cooldown
+        //       ends (Ch3 §3.3.1).
+        // WHY: A node that knows no other relay of the tree still asks. The rule then
+        //      costs one stall window per attempt, and the node keeps a way into the
+        //      tree. The source does not count: its slots are full in most swarms.
+        let now = self.now;
+        let silent = |r: &PeerRecord| {
+            self.silent_parents
+                .get(&(tree.0, r.node_id))
+                .is_some_and(|(until, shunned)| *shunned && *until > now)
+        };
+        if v.iter().any(|r| !silent(r) && !r.flags.source) {
+            v.retain(|r| !silent(r));
+        }
         if v.is_empty() {
             if let Some(s) = self.source_record {
                 // A source behind a NAT is reached through its ingress relays only.
@@ -1608,6 +1631,14 @@ impl Node {
         if idx >= self.trees.len() {
             return;
         }
+        if self.trees[idx]
+            .parent
+            .as_ref()
+            .is_some_and(|p| p.addr == from)
+        {
+            self.on_parent_feed_notice(a.tree_id, a.pending);
+            return;
+        }
         let JoinState::Requesting {
             current,
             current_id,
@@ -1618,6 +1649,12 @@ impl Node {
             return;
         };
         if current != from {
+            return;
+        }
+        // RULE: An acceptor with no depth is no parent. The frame is a no-feed notice
+        //       (Ch3 §3.3.1). Its sender is a parent that this node left and asks again.
+        //       The answer to the join is still on its way.
+        if a.hop_depth == u8::MAX {
             return;
         }
         // RULE: While we hold children here, a parent deeper than we were can be our
@@ -1680,6 +1717,9 @@ impl Node {
             }
         }
         self.trees[idx].avoid_parent = None;
+        if a.pending {
+            self.tell_children_no_feed(a.tree_id);
+        }
         let attached_tree = self.trees[idx].id;
         self.nat_attached(attached_tree);
         self.emit(Event::ParentAttached {
@@ -2114,12 +2154,15 @@ impl Node {
                     },
                 );
                 let (children, k_v) = (t.children.len(), t.k_v);
+                // RULE: PENDING also tells the joiner that this node has no feed
+                //       of the tree yet. The joiner then waits three stall windows
+                //       for its first block, not one (Ch3 §3.3.1).
                 let f = Accepted {
                     sender: self.node_id(),
                     accepted_type: AcceptedType::Neighbor,
                     tree_id: n.tree_id,
                     hop_depth: depth,
-                    pending,
+                    pending: pending || self.has_no_feed(n.tree_id),
                 };
                 self.send(from, Channel::Control, Frame::Accepted(f), None);
                 if !pending {
@@ -2547,9 +2590,30 @@ impl Node {
 
     fn lose_parent(&mut self, tree: TreeId, reason: &str) {
         let idx = tree.index();
+        let never_fed = self.trees[idx].last_block_at.is_none();
         let Some(p) = self.trees[idx].detach_parent(self.now) else {
             return;
         };
+        // SECURITY: A parent that signs receipts and forwards nothing passes every
+        //           check on the parent side. Only its child sees the fault. The
+        //           memory is local: no peer can add an entry.
+        // RULE: A parent with no block in one stall window is silent. The rule also
+        //       holds if the parent ends the link first. A leech evicts the child
+        //       that has nothing to sign for, and must not gain a new chance.
+        let now = self.now;
+        let ended_by_parent =
+            matches!(reason, "disconnect:Eviction" | "timeout" | "session closed")
+                && now.duration_since(p.attached_at) > STALL_WINDOW;
+        if never_fed && !self.prestream() && (reason == "silent parent" || ended_by_parent) {
+            self.silent_parents.retain(|_, (until, _)| *until > now);
+            // RULE: A parent that reported no feed is excused once per cooldown. A
+            //       relay in a long repair is no leech. A leech that reports no
+            //       feed each time is not asked after its second seat.
+            let key = (tree.0, p.node_id);
+            let shunned = !p.pending || self.silent_parents.contains_key(&key);
+            let until = now + self.params.silent_parent_cooldown;
+            self.silent_parents.insert(key, (until, shunned));
+        }
         self.nat_parent_lost(tree, p.addr);
         self.maybe_close_session(p.addr);
         // RULE: A parent that leaves after STREAM_END is no loss. The publisher
@@ -2563,11 +2627,70 @@ impl Node {
             reason: reason.into(),
         });
         self.trees[idx].repairing = true;
+        self.tell_children_no_feed(tree);
         if self.trees[idx].wants_parent() {
             self.begin_probing(tree);
         }
         // Children of a tree whose parent we lost keep being served from whatever
         // we still hold; depth is unknown until re-attached, so we stop admitting.
+    }
+
+    /// Whether this node holds a seat in `tree` and no block came through the seat.
+    fn has_no_feed(&self, tree: TreeId) -> bool {
+        if self.is_source() || self.prestream() {
+            return false;
+        }
+        let t = &self.trees[tree.index()];
+        match t.parent.as_ref() {
+            Some(p) => p.pending || t.last_block_at.is_none(),
+            None => true,
+        }
+    }
+
+    /// Tell the children of `tree` that this node has no feed of the tree now.
+    ///
+    /// WHY: A child that got no block yet gives a new parent one stall window. A
+    ///      parent that lost its own feed, or waits for a pending seat, is no leech.
+    ///      The child must know, or the child drops the parent and does not ask again.
+    /// RULE: The notice is an ACCEPTED for the tree with PENDING set. The frame
+    ///       format does not change, and a node that does not know the notice
+    ///       ignores an ACCEPTED it did not ask for.
+    fn tell_children_no_feed(&mut self, tree: TreeId) {
+        if self.is_source() || self.ending || self.prestream() {
+            return;
+        }
+        let t = &self.trees[tree.index()];
+        let hop_depth = t.depth;
+        let children: Vec<PeerAddr> = t.children.keys().copied().collect();
+        for c in children {
+            let f = Accepted {
+                sender: self.node_id(),
+                accepted_type: AcceptedType::Neighbor,
+                tree_id: tree,
+                hop_depth,
+                pending: true,
+            };
+            self.send(c, Channel::Control, Frame::Accepted(f), None);
+        }
+    }
+
+    /// The parent of `tree` repeats its ACCEPTED: with PENDING it has no feed now.
+    ///
+    /// SECURITY: The notice only moves the wait for the first block from one stall
+    ///           window to three, counted from the attach. A parent that sends the
+    ///           notice and never delivers is dropped then, and not asked again.
+    fn on_parent_feed_notice(&mut self, tree: TreeId, pending: bool) {
+        let t = &mut self.trees[tree.index()];
+        // RULE: A child that already got a block keeps the plain stall rule.
+        if !pending || t.last_block_at.is_some() {
+            return;
+        }
+        let Some(p) = t.parent.as_mut() else { return };
+        if p.pending {
+            return;
+        }
+        p.pending = true;
+        self.tell_children_no_feed(tree);
     }
 
     // ------------------------------------------------------------------ frames
@@ -3307,6 +3430,9 @@ impl Node {
                     self.trees[idx].last_block_at = Some(self.now);
                     if let Some(p) = self.trees[idx].parent.as_mut() {
                         p.block_verified = true;
+                        // RULE: PENDING ends with the first block. The seat then
+                        //       counts as a full parent for PULL and migration.
+                        p.pending = false;
                     }
                 }
             }
@@ -3623,7 +3749,7 @@ impl Node {
         // A relay that lost its parent and has not re-attached within the drain window
         // releases its children so they repair themselves (an evicted free rider, or
         // one banned everywhere, must not hold its subtree hostage; ISSUE-066 addendum).
-        let stall = Duration::from_secs(2);
+        let stall = STALL_WINDOW;
         let stalled: Vec<TreeId> = self
             .trees
             .iter()
@@ -3663,15 +3789,17 @@ impl Node {
                                 //       data is then no fault, and a rejoin would
                                 //       shuffle the seats as the stream begins.
                                 None if prestream => now.duration_since(p.attached_at) > stall * 15,
-                                // A fresh or PENDING parent gets three windows to
-                                // deliver.
+                                // RULE: A new parent has one window to deliver its
+                                //       first block. A PENDING parent has three: its
+                                //       slot opens when a drained child leaves.
                                 // RULE: The windows start when the stream starts
                                 //       for a parent attached before then. The first
                                 //       segment needs time to come down the tree.
                                 None => {
                                     let from =
                                         live_at.map_or(p.attached_at, |l| l.max(p.attached_at));
-                                    now.duration_since(from) > stall * 3
+                                    let windows = if p.pending { 3 } else { 1 };
+                                    now.duration_since(from) > stall * windows
                                 }
                             }
                         })
@@ -3680,7 +3808,13 @@ impl Node {
                 .map(|t| t.id)
                 .collect();
             for id in stalled_parents {
-                self.lose_parent(id, "data stall");
+                let t = &self.trees[id.index()];
+                let silent = t.last_block_at.is_none() && !prestream;
+                if !silent {
+                    self.lose_parent(id, "data stall");
+                    continue;
+                }
+                self.lose_parent(id, "silent parent");
             }
         }
         // Join deadlines.

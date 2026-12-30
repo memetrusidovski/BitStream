@@ -9,6 +9,8 @@ To ensure uniform behavior across different implementations, the protocol define
 | :--- | :---: | :---: | :--- |
 | $\tau_{\text{ping}}$ | $100$ | ms | A parent sends a heartbeat whenever it has sent nothing to a child for this long; a child probes after this much silence (Ch3 §3.3) |
 | $\tau_{\text{evict}}$ | $\max(500,\ 2\tau_{\text{ping}} + SRTT + 4\,RTTVAR)$ | ms | Parent declared dead after this much total silence, from the connection's QUIC RTT estimator; the $500$ ms floor holds up to about 250 ms RTT (Ch3 §3.3) |
+| Stall window | $2$ | s | A parent that pushes no verified block in a tree for this long is lost for that tree. A parent that answered `PENDING` and never delivered has three windows (Ch3 §3.3.1) |
+| Silent-parent cooldown | $60$ | s | A child does not ask a parent again, for the same tree, that attached and delivered no block for one stall window. The memory is local, by tree and NodeID (Ch3 §3.3.1) |
 | Source pacing | $\le 1/2$ | chunk period | A chunk's symbols leave the source spread over at most half the 250 ms chunk period (Ch3 §3.3.2) |
 | Receipt deadline | $1$ | segment | A child's receipt for segment $k$, tree $m$ is due before the parent sends the first block of segment $k+2$; choke at the next TFT cycle, evict after 3 consecutive unreceipted segments (Ch5 §5.2.1) |
 | Receipt ban cooldown | $60$ | s | A child evicted for missed receipts gets no tree slot from that parent for this long. The ban names the NodeID and the public `/24` or `/48` prefix (Ch5 §5.2.1) |

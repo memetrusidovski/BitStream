@@ -178,6 +178,10 @@ pub struct Kpis {
     pub accusation_drop_reasons: std::collections::BTreeMap<String, u64>,
     /// Suspects evicted by consensus, one entry per eviction.
     pub consensus_evictions: Vec<bs_wire::NodeId>,
+    /// Parents dropped because they attached and delivered no block.
+    pub silent_parents: Vec<bs_wire::NodeId>,
+    /// Silent-parent drops by the state of the parent at the drop.
+    pub silent_causes: std::collections::BTreeMap<String, u64>,
     /// No-session drops by frame type.
     pub no_session_by_type: std::collections::BTreeMap<String, u64>,
 }
@@ -198,6 +202,8 @@ impl Kpis {
             rank_reject_reasons: Default::default(),
             accusation_drop_reasons: Default::default(),
             consensus_evictions: Vec::new(),
+            silent_parents: Vec::new(),
+            silent_causes: Default::default(),
             no_session_by_type: std::collections::BTreeMap::new(),
         }
     }
@@ -333,7 +339,12 @@ impl Kpis {
             Event::FirstChunk { .. } => {
                 s.first_chunk_us = Some(t);
             }
-            Event::ParentLost { .. } => s.parent_lost += 1,
+            Event::ParentLost { parent, reason, .. } => {
+                s.parent_lost += 1;
+                if reason == "silent parent" {
+                    self.silent_parents.push(*parent);
+                }
+            }
             Event::RepairDone { duration_us, .. } => {
                 s.repairs += 1;
                 self.repairs_us.push(*duration_us);

@@ -2408,3 +2408,212 @@ fn a_late_push_of_a_block_already_held_is_receipted() {
         tree_receipt(&h)
     );
 }
+
+fn silent_losses(h: &Harness, a: std::net::SocketAddr) -> Vec<Instant> {
+    h.events(a)
+        .into_iter()
+        .filter_map(|(t, e)| match e {
+            Event::ParentLost { reason, .. } if reason == "silent parent" => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+fn seat_requests(h: &Harness, from: std::net::SocketAddr, to: std::net::SocketAddr) -> usize {
+    sends_of(h, from, FrameType::NEIGHBOR)
+        .into_iter()
+        .filter(|(_, x, _, _)| *x == to)
+        .count()
+}
+
+/// Ch3 §3.3.1: a parent that attaches and delivers no block is dropped after one
+/// stall window. The child does not ask that parent again while it knows another
+/// relay of the tree.
+#[test]
+fn a_parent_that_delivers_nothing_is_dropped_and_not_asked_again() {
+    let mut h = Harness::new();
+    let (p, r1, r2, l) = (addr(1), addr(2), addr(3), addr(4));
+    // The publisher and the first relay hold one slot each in tree 1. The leaf
+    // can then attach under the second relay only.
+    h.add_publisher(p, 8000, 1);
+    let params = h.params.clone();
+    let tree_one = |a| seed_for_tree(a, &params, 3, 1);
+    h.add_viewer(r1, NodeClass::Relay, 0, 2500, tree_one(r1));
+    h.add_viewer(r2, NodeClass::Relay, 0, 10_000, tree_one(r2));
+    h.add_viewer(l, NodeClass::Leaf, 0, 1000, 99);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    h.start(r1);
+    h.run_for(secs(3.0));
+    h.start(r2);
+    h.run_for(secs(3.0));
+    assert_eq!(
+        h.node(r2).trees()[0].parent.as_ref().map(|x| x.addr),
+        Some(r1)
+    );
+    // The second relay signs its receipts and forwards no symbol.
+    h.drop_types.insert((r2, FrameType::RAPTORQ_SYMBOL));
+    h.start(l);
+    h.run_for(secs(1.0));
+    let attached = h
+        .events(l)
+        .into_iter()
+        .find_map(|(t, e)| matches!(e, Event::ParentAttached { tree: 1, .. }).then_some(t))
+        .expect("the leaf attached under the second relay");
+    h.run_for(secs(9.0));
+    let lost = silent_losses(&h, l);
+    assert_eq!(lost.len(), 1, "one drop, and no second attach");
+    let waited = lost[0].duration_since(attached);
+    assert!(
+        waited > secs(2.0) && waited < secs(2.5),
+        "dropped after one stall window: {waited:?}"
+    );
+    assert_eq!(
+        seat_requests(&h, l, r2),
+        1,
+        "the silent relay is not asked again"
+    );
+}
+
+/// Ch3 §3.3.1: a node that knows no other relay of the tree asks the silent parent
+/// again. The rule must not lock a node out of a tree with one relay.
+#[test]
+fn a_node_with_no_other_relay_asks_a_silent_parent_again() {
+    let mut h = Harness::new();
+    let (p, r, l) = (addr(1), addr(2), addr(3));
+    h.add_publisher(p, 8000, 1);
+    let seed = seed_for_tree(r, &h.params.clone(), 3, 1);
+    h.add_viewer(r, NodeClass::Relay, 0, 10_000, seed);
+    h.add_viewer(l, NodeClass::Leaf, 0, 1000, 99);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    h.start(r);
+    h.run_for(secs(3.0));
+    h.drop_types.insert((r, FrameType::RAPTORQ_SYMBOL));
+    h.start(l);
+    h.run_for(secs(4.0));
+    assert_eq!(silent_losses(&h, l).len(), 1);
+    // The relay forwards again, and the leaf takes its seat a second time.
+    h.drop_types.remove(&(r, FrameType::RAPTORQ_SYMBOL));
+    h.run_for(secs(4.0));
+    assert!(
+        seat_requests(&h, l, r) >= 2,
+        "the only relay is asked again"
+    );
+    assert_eq!(
+        h.node(l).trees()[0].parent.as_ref().map(|x| x.addr),
+        Some(r)
+    );
+    assert_eq!(silent_losses(&h, l).len(), 1);
+}
+
+/// Publisher, a relay with one slot, a second relay that sends no symbol, and a
+/// leaf that can attach under the second relay only. Returns (silent relay, leaf).
+fn leaf_under_a_silent_relay(h: &mut Harness) -> (std::net::SocketAddr, std::net::SocketAddr) {
+    let (p, r1, r2, l) = (addr(1), addr(2), addr(3), addr(4));
+    h.add_publisher(p, 8000, 1);
+    let params = h.params.clone();
+    let tree_one = |a| seed_for_tree(a, &params, 3, 1);
+    h.add_viewer(r1, NodeClass::Relay, 0, 2500, tree_one(r1));
+    h.add_viewer(r2, NodeClass::Relay, 0, 10_000, tree_one(r2));
+    h.add_viewer(l, NodeClass::Leaf, 0, 1000, 99);
+    h.start(p);
+    h.start_publishing();
+    h.run_for(secs(0.5));
+    h.start(r1);
+    h.run_for(secs(3.0));
+    h.start(r2);
+    h.run_for(secs(3.0));
+    h.drop_types.insert((r2, FrameType::RAPTORQ_SYMBOL));
+    h.start(l);
+    (r2, l)
+}
+
+fn attached_at(h: &Harness, l: std::net::SocketAddr) -> Instant {
+    h.events(l)
+        .into_iter()
+        .find_map(|(t, e)| matches!(e, Event::ParentAttached { tree: 1, .. }).then_some(t))
+        .expect("the leaf attached")
+}
+
+/// Ch3 §3.3.1: a parent that repeats its ACCEPTED with PENDING has no feed now. The
+/// child then waits longer than one stall window for its first block. The first
+/// seat with no block does not end the child's trust in that parent.
+#[test]
+fn a_parent_that_reports_no_feed_gets_more_than_one_window() {
+    let mut h = Harness::new();
+    let (r2, l) = leaf_under_a_silent_relay(&mut h);
+    h.run_for(secs(1.0));
+    let attached = attached_at(&h, l);
+    let notice = Accepted {
+        sender: h.node(r2).node_id(),
+        accepted_type: AcceptedType::Neighbor,
+        tree_id: TreeId(1),
+        hop_depth: 2,
+        pending: true,
+    };
+    h.inject(l, r2, Channel::Control, Frame::Accepted(notice));
+    let lost = |h: &Harness| h.count_events(l, |e| matches!(e, Event::ParentLost { tree: 1, .. }));
+    h.run_until(attached + secs(4.5));
+    assert_eq!(lost(&h), 0, "the leaf waits past the first stall window");
+    // The relay evicts the leaf, which had no block to sign for.
+    h.run_for(secs(6.0));
+    assert_eq!(lost(&h), 1);
+    assert!(seat_requests(&h, l, r2) >= 2, "excused once: asked again");
+}
+
+/// Ch3 §3.3.1: the no-feed notice of a parent with no depth is no answer to a join.
+/// A node that asks that parent for a seat waits for the true answer.
+#[test]
+fn a_no_feed_notice_does_not_answer_a_join() {
+    let mut h = Harness::new();
+    // The true answer never comes, so the leaf stays in the join.
+    h.drop_types.insert((addr(3), FrameType::ACCEPTED));
+    let (r2, l) = leaf_under_a_silent_relay(&mut h);
+    for _ in 0..200 {
+        if seat_requests(&h, l, r2) > 0 {
+            break;
+        }
+        h.run_for(secs(0.01));
+    }
+    assert_eq!(seat_requests(&h, l, r2), 1, "the leaf asked for a seat");
+    let notice = Accepted {
+        sender: h.node(r2).node_id(),
+        accepted_type: AcceptedType::Neighbor,
+        tree_id: TreeId(1),
+        hop_depth: u8::MAX,
+        pending: true,
+    };
+    h.inject(l, r2, Channel::Control, Frame::Accepted(notice));
+    assert!(h.node(l).trees()[0].parent.is_none(), "no seat, no depth");
+}
+
+/// Ch3 §3.3.1: a relay that loses its feed tells its children with a PENDING
+/// notice. A child that already got a block keeps the plain stall rule.
+#[test]
+fn a_relay_with_no_feed_tells_its_children() {
+    let mut h = Harness::new();
+    let (p, r, l) = chain_topology(&mut h);
+    let notices = |h: &Harness| {
+        sends_of(h, r, FrameType::ACCEPTED)
+            .into_iter()
+            .filter(|(_, to, f, _)| {
+                *to == l && matches!(f, Frame::Accepted(a) if a.tree_id == TreeId(1) && a.pending)
+            })
+            .count()
+    };
+    assert_eq!(notices(&h), 0, "a relay with a feed admits with no PENDING");
+    // The relay loses its parent: the publisher goes silent.
+    h.drop_from.insert(p);
+    h.run_for(secs(1.5));
+    assert!(
+        h.count_events(r, |e| matches!(e, Event::ParentLost { tree: 1, .. })) >= 1,
+        "the relay lost its parent"
+    );
+    assert!(notices(&h) >= 1, "the relay told its child");
+    // The leaf already got blocks from the relay: the plain stall rule holds.
+    h.run_for(secs(2.0));
+    assert_eq!(silent_losses(&h, l).len(), 0);
+}

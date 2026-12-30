@@ -434,6 +434,25 @@ pub fn verdict(sim: &mut Sim, scenario_path: &Path, out: &Path) -> Verdict {
                 .unwrap_or_else(|| "unknown".into());
             *ev_by_label.entry(l).or_default() += 1;
         }
+        // Silent-parent drops by the label of the parent dropped (Ch3 §3.3.1).
+        let mut silent_by_label: std::collections::BTreeMap<String, u64> = Default::default();
+        for id in &k.silent_parents {
+            let l = id_label
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "unknown".into());
+            *silent_by_label.entry(l).or_default() += 1;
+        }
+        facts.insert(
+            "silent_parents".into(),
+            serde_json::json!(k.silent_parents.len()),
+        );
+        for (l, c) in silent_by_label {
+            facts.insert(format!("silent_parents:{l}"), serde_json::json!(c));
+        }
+        for (cause, c) in &k.silent_causes {
+            facts.insert(format!("silent_cause:{cause}"), serde_json::json!(c));
+        }
         facts.insert(
             "consensus_evictions".into(),
             serde_json::json!(k.consensus_evictions.len()),

@@ -48,6 +48,29 @@ Media arrival is bursty by nature — a chunk's blocks arrive, then nothing unti
 
 The source, whose output is the whole forest's input, additionally **paces** each chunk's symbols over at most half the chunk period (§3.3.2) so that the tree carries a near-continuous flow rather than four bursts per second; this also keeps every relay's XDP token bucket (Ch7 §7.2) inside its burst allowance.
 
+## A Parent That Is Alive and Delivers Nothing
+
+A heartbeat proves that a parent is alive. It does not prove that the parent forwards. A child keeps a second clock per tree, on the pushed blocks that pass verification. A `BLOCK_PROOF` alone does not count.
+
+*   **Stall.** A parent that delivered before and pushes no block for one stall window ($2$ s) is lost for that tree. The child repairs as after an eviction.
+*   **Silent parent.** A parent that attaches and delivers no block for one stall window is lost for that tree. The child does not ask that parent for that tree again for the silent-parent cooldown ($60$ s).
+*   **No feed yet.** A parent that answered `ACCEPTED` with `PENDING` has three stall windows. `PENDING` means that the parent cannot push yet. Either its slot is still held by a drained child (Ch1 §1.2.2 *The Drain Path*), or no block came through its own seat in the tree.
+*   **Before the stream.** The window of a parent attached before the stream starts counts from the moment the child learns that the stream is live.
+
+**Why the child must judge.** A leech signs every receipt and proves its rank, and forwards nothing. The receipt deadline and rank preemption run on the parent's side and see an honest child. Only the leech's own children see the fault. Without the cooldown, a child picks the same leech again after each repair, because its probe answer still reports free slots.
+
+**The memory is local.** A node keys it by tree and NodeID and tells no peer. No peer can add an entry to it, so the rule cannot be turned against a third party.
+
+**A parent with no feed says so.** A relay that loses its own parent, or waits for a pending seat, is no leech. Its children must be able to tell the two apart, or a wave of repairs makes honest relays drop each other. The parent therefore repeats its `ACCEPTED` for the tree with `PENDING` set, to every child of the tree, when it loses its parent and when its new parent answers `PENDING`. A child that got no block from that parent yet marks the seat as pending and passes the notice on to its own children. A child that already got a block ignores the notice and keeps the stall rule. The frame format does not change; a node that does not know the notice ignores an `ACCEPTED` it did not ask for. A sender with no parent sets `HopDepth` to $255$. A node that waits for the answer to a join ignores an `ACCEPTED` with that depth: it is the notice of a parent the node just left, not a seat.
+
+**The notice buys time and one excuse.** It moves the wait from one stall window to three, counted from the attach. A parent that sent it and still delivers nothing is dropped then. The child remembers the parent for the cooldown and can ask it once more: a relay in a long repair is no leech. A second seat with no block inside the cooldown ends the excuse, with or without a notice. A leech that sends the notice each time costs a child two seats of three windows, then is not asked again. `PENDING` ends with the first block.
+
+**A parent that ends the link first is silent too.** A leech evicts a child that has no block to sign a receipt for. A parent that held the seat for one stall window with no block, and then evicts the child, times out or closes the session, goes into the same memory.
+
+**A node is never locked out.** A node that knows no other relay of the tree, the source apart, asks a silent parent again. Each attempt then costs one stall window.
+
+**Limits.** A leech with a new NodeID is unknown again and costs each child one more stall window. The parent prefix cap (Ch2 §2.2.2) limits how many such parents one prefix supplies. A parent that pushes one block per stall window stays attached. The child repairs the rest by PULL from other peers, and this rule does not remove that parent.
+
 ## Relationship to Tree Healing (Ch1 §1.2.3)
 
 This timeline is the **canonical recovery primitive** of the protocol. The Sibling Election of Chapter 1 §1.2.3 is a coordination layer *on top of* it for the multi-orphan case (a dead tree parent with several children): the election deterministically picks which orphan re-attaches the subtree, and that Deputy then executes exactly this passive-set promotion procedure to find its own new parent. Every election failure path (no roster, stale roster, Deputy unresponsive within $\tau_{\text{deputy}} = 45\text{ ms}$) falls back to each orphan running this timeline independently. Siblings detect the parent's death within $\approx 4\,RTTVAR$ of one another rather than simultaneously, since each evaluates $\tau_{\text{evict}}$ on its own path; the roster's 5 s staleness bound comfortably covers that spread.

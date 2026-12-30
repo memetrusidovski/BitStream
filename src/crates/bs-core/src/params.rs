@@ -103,6 +103,10 @@ pub struct Params {
     /// An evicted NodeID and its /24 (/48) prefix cannot re-enter our trees for this long
     /// (Ch5 §5.2.1 Known Limitation).
     pub eviction_cooldown: Duration,
+    /// Time for which a child does not ask a silent parent again for the same tree.
+    /// A silent parent attached and delivered no block for one stall window (Ch3
+    /// §3.3.1, App B: 60 s).
+    pub silent_parent_cooldown: Duration,
     /// Receipt age decay λ, 1/s (App B: 0.005).
     pub receipt_decay_lambda: f64,
     /// Receipts count toward the rate within this many segments of the live edge (App B: 60).
@@ -264,6 +268,7 @@ impl Default for Params {
             tft_threshold_min_kbps: 64,
             receipt_evict_after: 3,
             eviction_cooldown: Duration::from_secs(60),
+            silent_parent_cooldown: Duration::from_secs(60),
             receipt_decay_lambda: 0.005,
             rank_window_segments: 60,
             rank_preempt_margin: 1.25,

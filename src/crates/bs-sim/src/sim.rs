@@ -1042,6 +1042,17 @@ impl Sim {
                 );
             }
             Output::Event(e) => {
+                if let Event::ParentLost {
+                    tree,
+                    parent,
+                    reason,
+                } = &e
+                {
+                    if reason == "silent parent" {
+                        let cause = self.silent_cause(i, *tree, parent);
+                        *self.kpis.silent_causes.entry(cause.into()).or_default() += 1;
+                    }
+                }
                 self.kpis.event(i, self.now, &e);
                 self.invariants.on_event(self.now, i, &e, &mut self.log);
                 if self.scenario.log_all_events
@@ -1051,6 +1062,32 @@ impl Sim {
                         .event(self.now, i, &self.nodes[i].node.node_id(), &e);
                 }
             }
+        }
+    }
+
+    /// The state of a parent that its child `i` dropped as silent in `tree`.
+    fn silent_cause(&self, i: usize, tree: u8, parent: &bs_wire::NodeId) -> &'static str {
+        let idx = (tree as usize).saturating_sub(1);
+        let Some(p) = self.nodes.iter().find(|n| n.node.node_id() == *parent) else {
+            return "unknown";
+        };
+        if p.behaviour == Behaviour::Leech {
+            return "leech";
+        }
+        if !p.alive {
+            return "parent_dead";
+        }
+        let Some(t) = p.node.trees().get(idx) else {
+            return "unknown";
+        };
+        let me = self.nodes[i].node.node_id();
+        match (&t.parent, t.children.values().find(|c| c.node_id == me)) {
+            (None, _) if !p.node.is_source() => "parent_unparented",
+            (Some(pp), _) if pp.pending => "parent_pending",
+            (Some(_), _) if t.last_block_at.is_none() => "parent_unfed",
+            (_, None) => "not_a_child",
+            (_, Some(c)) if c.pending => "child_pending",
+            _ => "parent_fed",
         }
     }
 

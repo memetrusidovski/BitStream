@@ -119,7 +119,7 @@ Only a **timeout** (no answer within $\tau_{\text{sched}}$ plus one RTT) or `EVI
 ```text
 [Header][Sender NodeID 32B][AcceptedType 1B (0x03 JOIN | 0x05 NEIGHBOR)][TreeID 1B][HopDepth 1B][AcceptFlags 1B]
 ```
-`HopDepth` is the acceptor's hop distance from the source in `TreeID`, letting the joiner set its own depth to `HopDepth + 1` immediately. `AcceptFlags` bit 0 **`PENDING`**: the join is granted but the slot is still held by a child being drained, and the acceptor lacks the reserve headroom to serve both (Ch1 §1.2.2 *The Drain Path*); pushing begins when the drained child releases, at the latest at that drain's deadline. The joiner keeps any parent it already holds in the tree until the first block arrives. Other bits reserved, zero.
+`HopDepth` is the acceptor's hop distance from the source in `TreeID`, letting the joiner set its own depth to `HopDepth + 1` immediately. `AcceptFlags` bit 0 **`PENDING`**: the join is granted but the slot is still held by a child being drained, and the acceptor lacks the reserve headroom to serve both (Ch1 §1.2.2 *The Drain Path*); pushing begins when the drained child releases, at the latest at that drain's deadline. The joiner keeps any parent it already holds in the tree until the first block arrives. An acceptor also sets `PENDING` when no block came through its own seat in the tree yet. A parent repeats `ACCEPTED` with `PENDING` to its children when it loses that feed (Ch3 §3.3.1); the repeat changes no other field of the child's state. Other bits reserved, zero.
 
 ### D.4.5 FORWARD_JOIN (0x09)
 ```text
