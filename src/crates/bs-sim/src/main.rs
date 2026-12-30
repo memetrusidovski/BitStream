@@ -71,6 +71,7 @@ enum Cmd {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    bs_crypto::signing::remember_own_signatures();
     match cli.cmd {
         Cmd::Run {
             scenario,
