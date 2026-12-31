@@ -35,6 +35,8 @@ pub struct Invariants {
     /// Halt on the first hard violation.
     pub halt_on_hard: bool,
     manifest_sent: HashSet<(usize, SocketAddr, u32, u8)>,
+    /// Oldest segment that `manifest_sent` kept at the last cleanup.
+    manifest_floor: u32,
     live_edge_prev: HashMap<usize, u32>,
     soft_counts: BTreeMap<String, u64>,
 }
@@ -48,6 +50,7 @@ impl Invariants {
             halted: false,
             halt_on_hard: true,
             manifest_sent: HashSet::new(),
+            manifest_floor: 0,
             live_edge_prev: HashMap::new(),
             soft_counts: BTreeMap::new(),
         }
@@ -147,8 +150,12 @@ impl Invariants {
             Frame::Manifest(m) => {
                 self.manifest_sent
                     .insert((i, to, m.body.segment.0, m.body.chunk_index));
-                if self.manifest_sent.len() > 200_000 {
-                    let floor = m.body.segment.0.saturating_sub(20);
+                let floor = m.body.segment.0.saturating_sub(20);
+                // PERFORMANCE: Clean up once per segment. In a swarm of thousands the
+                //              set stays above the limit, and a scan of the set on
+                //              each manifest takes half of the run.
+                if self.manifest_sent.len() > 200_000 && floor > self.manifest_floor {
+                    self.manifest_floor = floor;
                     self.manifest_sent.retain(|(_, _, s, _)| *s >= floor);
                 }
             }

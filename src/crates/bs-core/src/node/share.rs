@@ -75,7 +75,7 @@ impl Node {
     /// block of the tree.
     fn push_share(&self, seg: u32, tree: TreeId, parent: PeerAddr) -> Option<f64> {
         let (mut blocks, mut symbols) = (0u32, 0u32);
-        for chunk in 0..CHUNKS_PER_SEGMENT as u8 {
+        for chunk in 0..CHUNKS_PER_SEGMENT {
             let Some(c) = self.swarm.chunk(SegmentSeq(seg), chunk) else {
                 continue;
             };
