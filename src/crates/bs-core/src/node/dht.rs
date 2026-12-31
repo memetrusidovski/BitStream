@@ -917,6 +917,27 @@ impl Node {
 
     // ------------------------------------------------------------------ publisher STORE_RECORD
 
+    /// The k nodes closest to `K_s` among the last guardian lookup and the table.
+    ///
+    /// WHY: The table holds k contacts for each bucket. If the publisher is far from
+    ///      `K_s`, one bucket covers up to half of the swarm. Its contacts are then
+    ///      not the guardians that a viewer finds. The table alone serves a young
+    ///      swarm.
+    fn store_targets(&self) -> Vec<PeerAddr> {
+        let (ks, me) = (self.k_s(), self.node_id());
+        let near = self
+            .dht
+            .table
+            .closest(&ks, self.params.dht_k, &BTreeSet::from([me]));
+        let by_distance: BTreeMap<Key, PeerAddr> = near
+            .iter()
+            .chain(&self.dht.guardians)
+            .filter(|r| r.node_id != me)
+            .map(|r| (crate::dht::distance(&r.node_id.0, &ks), r.addr.0))
+            .collect();
+        by_distance.into_values().take(self.params.dht_k).collect()
+    }
+
     /// DHT-mode `store_record`: fold the guardians' counts into the record, keep a
     /// copy ourselves and write it to the k closest contacts (Ch2 §2.3.2).
     pub(super) fn dht_store_record(&mut self) {
@@ -954,15 +975,7 @@ impl Node {
         p.sample_log2 = want;
         let rec = p.stream_record(n, r, unix_s);
         self.dht.store.set_record(rec.clone(), now);
-        let exclude = BTreeSet::from([self.node_id()]);
-        let ks = self.k_s();
-        let targets: Vec<PeerAddr> = self
-            .dht
-            .table
-            .closest(&ks, self.params.dht_k, &exclude)
-            .iter()
-            .map(|x| x.addr.0)
-            .collect();
+        let targets = self.store_targets();
         let body = bs_wire::Encode::to_vec(&rec);
         self.dht.store_asked = targets.iter().copied().collect();
         for to in targets {
@@ -1429,7 +1442,9 @@ impl Node {
             .dht
             .guardians_at
             .map(|t| now.duration_since(t) >= ttl)
-            .unwrap_or(false);
+            // RULE: The publisher runs no discovery, so its first guardian lookup
+            //       starts here, when it has a contact to ask.
+            .unwrap_or(self.publisher.is_some() && !self.dht.table.is_empty());
         if stale && self.dht.guardians_lookup.is_none() && self.matrix.is_some() {
             let ks = self.k_s();
             self.dht.guardians_lookup =
@@ -1452,5 +1467,78 @@ impl Node {
         } else {
             self.dht.next_discovery_retry = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::NodeConfig;
+    use crate::params::Params;
+    use crate::Role;
+
+    /// A started publisher that knows no peer.
+    fn publisher() -> Node {
+        let mut node = Node::new(NodeConfig {
+            role: Role::Publisher {
+                ladder: bs_media::Ladder::reference(),
+                forest_size: 3,
+            },
+            node_class: NodeClass::Relay,
+            upload_kbps: 100_000,
+            addr: "10.0.0.1:4001".parse().unwrap(),
+            stream_id: bs_wire::StreamId::ZERO,
+            bootstrap: Vec::new(),
+            discovery: DiscoveryMode::Dht,
+            reachability: Some(bs_wire::Reachability::Public),
+            params: Params::for_simulation(),
+            seed: 1,
+        });
+        node.handle(
+            crate::io::Input::Cmd(crate::io::Command::Start),
+            Instant::ZERO,
+        );
+        node
+    }
+
+    /// A relay at XOR distance `d` in the last byte from the stream key.
+    fn relay_near(node: &Node, d: u8) -> PeerRecord {
+        let mut id = node.k_s();
+        id[31] ^= d;
+        PeerRecord {
+            node_id: NodeId(id),
+            node_class: NodeClass::Relay,
+            assigned_trees: TreeSet::EMPTY,
+            flags: PeerFlags::PUBLIC,
+            addr: WireAddr(std::net::SocketAddr::from(([10, 0, d, 1], 4001))),
+        }
+    }
+
+    #[test]
+    fn the_record_goes_to_the_closest_nodes_of_lookup_and_table() {
+        let mut node = publisher();
+        let k = node.params.dht_k as u8;
+        // The table knows the far half, and the guardian lookup found the near half.
+        for d in k + 1..=2 * k {
+            let r = relay_near(&node, d);
+            assert!(node.dht.table.insert(r, node.now, usize::MAX));
+        }
+        let addrs = |node: &Node, ds: std::ops::RangeInclusive<u8>| -> Vec<PeerAddr> {
+            ds.map(|d| relay_near(node, d).addr.0).collect()
+        };
+        assert_eq!(node.store_targets(), addrs(&node, k + 1..=2 * k));
+        node.dht.guardians = (1..=k).map(|d| relay_near(&node, d)).collect();
+        assert_eq!(node.store_targets(), addrs(&node, 1..=k));
+    }
+
+    #[test]
+    fn a_publisher_looks_its_guardians_up_when_it_has_a_contact() {
+        let mut node = publisher();
+        node.dht_timers();
+        assert!(node.dht.guardians_lookup.is_none(), "nobody to ask");
+        let r = relay_near(&node, 1);
+        node.dht.table.insert(r, node.now, usize::MAX);
+        node.dht_timers();
+        assert!(node.dht.guardians_lookup.is_some());
     }
 }
