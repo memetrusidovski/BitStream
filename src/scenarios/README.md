@@ -131,5 +131,7 @@ target/sim/bs-sim run scenarios/stress/evening_mix.toml --seed 1 --no-halt --no-
 | `long_soak` | Ten minutes of crashes and joins with forest resize on |
 | `hostile` | Free riders, two poison waves, a crash of 30 % of relays and 2 % loss |
 | `scale_600` | 600 viewers and a crash of 20 % of relays |
+| `scale_600_slim` | `scale_600` with one third of the bitrate and of the uploads |
+| `scale_2000`, `scale_5000`, `scale_10000` | `scale_600_slim` with more viewers |
 | `half_leave` | 80 viewers on 8 Mbps uplinks, and the 40 that joined first leave within 0.5 s |
 

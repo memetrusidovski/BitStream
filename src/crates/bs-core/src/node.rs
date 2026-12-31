@@ -2635,10 +2635,10 @@ impl Node {
             self.silent_parents.insert(key, (until, shunned));
         }
         // RULE: A thin parent goes into the same memory at once (Ch3 §3.3.1). A
-        //       parent that ends the link after a thin segment goes in with one
-        //       excuse: its own feed can be the cause.
-        // SECURITY: Without the second case, a leech evicts each child before the
-        //           last thin segment and takes the child back with a new count.
+        //       parent that ends the link after a thin segment gets one excuse.
+        //       Its own feed can be the cause.
+        // SECURITY: The second case stops a leech that evicts each child in time.
+        //           The leech must not take the child back with a new count.
         let thin_segments = self.share.thin_segments(tree);
         if reason == "thin parent" || (ended_by_parent && thin_segments > 0) {
             self.silent_parents.retain(|_, (until, _)| *until > now);

@@ -151,9 +151,9 @@ impl Invariants {
                 self.manifest_sent
                     .insert((i, to, m.body.segment.0, m.body.chunk_index));
                 let floor = m.body.segment.0.saturating_sub(20);
-                // PERFORMANCE: Clean up once per segment. In a swarm of thousands the
-                //              set stays above the limit, and a scan of the set on
-                //              each manifest takes half of the run.
+                // PERFORMANCE: Clean up once per segment. The set of a large swarm
+                //              stays above the limit. A scan of the set on each
+                //              manifest takes half of the run.
                 if self.manifest_sent.len() > 200_000 && floor > self.manifest_floor {
                     self.manifest_floor = floor;
                     self.manifest_sent.retain(|(_, _, s, _)| *s >= floor);
