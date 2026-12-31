@@ -183,6 +183,8 @@ pub struct DhtState {
     /// The guardians of `K_s` from the last full lookup (registration targets).
     pub guardians: Vec<PeerRecord>,
     guardians_at: Option<Instant>,
+    /// Whether the last guardian lookup found another set than the one before.
+    guardians_moved: bool,
     /// Whether a full guardian lookup is running.
     guardians_lookup: Option<u32>,
     /// Record holders reached by the last discovery lookup (`GET_PEERS` targets).
@@ -230,6 +232,7 @@ impl DhtState {
             bootstrap_backoff: BOOTSTRAP_RETRY_MIN,
             guardians: Vec::new(),
             guardians_at: None,
+            guardians_moved: false,
             guardians_lookup: None,
             holders: Vec::new(),
             discovery: None,
@@ -560,6 +563,9 @@ impl Node {
                 // RULE: Keep the last set if nobody answered.
                 let found = l.result();
                 if !found.is_empty() {
+                    let known: BTreeSet<NodeId> =
+                        self.dht.guardians.iter().map(|g| g.node_id).collect();
+                    self.dht.guardians_moved = found.iter().any(|g| !known.contains(&g.node_id));
                     self.dht.guardians = found;
                 }
                 self.dht.guardians_at = Some(self.now);
@@ -651,7 +657,9 @@ impl Node {
             .guardians_at
             .map(|t| self.now.duration_since(t) < self.params.dht_guardian_cache)
             .unwrap_or(false);
-        if fresh && !self.dht.guardians.is_empty() {
+        // WHY: A viewer with no Stream Record asked nodes that do not hold it. The
+        //      same nodes stay in the cache, so only a new lookup can find a holder.
+        if fresh && !self.dht.guardians.is_empty() && self.matrix.is_some() {
             self.dht_send_get_peers();
         } else {
             self.dht_begin_guardian_lookup();
@@ -1456,7 +1464,15 @@ impl Node {
         //      discovery runs, so a registration refresh reaches today's guardians.
         //      A short set (a young swarm, or a lookup cut short) is refreshed sooner.
         let short = self.dht.guardians.len() < self.params.dht_k;
-        let ttl = if short {
+        // RULE: The publisher refreshes a set that still changes sooner too. In a
+        //       growing swarm the new guardians hold no record until it finds them.
+        let moved = self.publisher.is_some() && self.dht.guardians_moved;
+        let ttl = if short && self.publisher.is_some() {
+            // WHY: The first viewers join within seconds, and then their requests fill
+            //      the uplink of the source. A lookup before that finds the guardians
+            //      fast.
+            Duration::from_secs(1)
+        } else if short || moved {
             Duration::from_secs(5)
         } else {
             self.params.dht_guardian_cache

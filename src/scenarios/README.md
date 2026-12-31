@@ -110,6 +110,7 @@ honest group, through the per-group facts `psr:<label>` and `active_fraction:<la
 |---|---|
 | `free_riders` | Sign no receipt and serve no PULL (`behaviour = "freeloader"`) |
 | `leeches` | Sign every receipt and prove their rank, but forward no pushed block and serve no PULL (`behaviour = "leech"`) |
+| `sparse_contacts` | 300 viewers with small routing tables, so discovery fails as in a much larger swarm if the source does not look up the guardians |
 | `tricklers` | Sign every receipt, but forward one block in four and serve no PULL (`behaviour = "trickle"`) |
 
 The facts `layers_mean:<label>` and `layer_short:<label>` give the mean count of

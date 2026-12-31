@@ -1,0 +1,44 @@
+# 300 viewers whose routing tables hold 4 contacts for each bucket. A bucket then
+# covers as much of the swarm as in a swarm of 1,500 viewers with the default of 20.
+# The source must look up the guardians of the stream. If the source stores the
+# record on the contacts it knows, new viewers do not find the stream.
+seed = 1
+duration_s = 45.0
+forest_size = 3
+
+[params]
+c1 = 4
+c2_min = 2
+dht_k = 4
+
+[[ladder]]
+label = "L0"
+bitrate_kbps = 500
+[[ladder]]
+label = "L1"
+bitrate_kbps = 500
+[[ladder]]
+label = "L2"
+bitrate_kbps = 1000
+
+[publisher]
+upload_kbps = 50000
+
+[[viewers]]
+label = "relays"
+count = 300
+class = "relay"
+upload_kbps = { min = 2667.0, max = 10000.0 }
+join_s = { min = 1.0, max = 25.0 }
+
+[network]
+regions = 4
+
+[kpis]
+active_fraction_min = 0.99
+psr_max = 0.02
+sjl_mean_max_s = 6.0
+# These two rest on few samples, and they are not the subject of this gate.
+sjl_p95_max_s = 10.0
+repair_p95_max_s = 6.0
+cdo_max = 1.0

@@ -23,7 +23,15 @@ The guardians of a stream are the $k = 20$ DHT nodes closest to $K_s$. They are 
 1.  **Only reachable relay-class nodes are DHT storage nodes.** A peer inserts a contact into a k-bucket only after that contact has answered an **unsolicited** `PING` — the classic Kademlia liveness check, which here doubles as an inbound-reachability check. Nodes of class `LEAF` / `LEAF_PRIVATE`, and any node whose `Reachability` is `SYMMETRIC` (Ch2 §2.1.3), operate the DHT in **client mode**: they issue lookups, registrations and queries but do not answer `FIND_NODE`, `REGISTER_PEER`, `GET_PEERS` or `STORE_RECORD`, and are therefore never inserted into anyone's buckets and never become guardians. A phone on cellular is a DHT client, not a DHT server.
 2.  **Registration is sampled above $N_0 = 10^4$ peers** (below), so guardian load is bounded regardless of $N$.
 
-The publisher must find the guardians with a `FIND_NODE` lookup toward $K_s$. It must repeat the lookup every 30 s, or every 5 s while it knows fewer than $k$ guardians. Its routing table alone is not enough. A bucket holds $k$ contacts, and the bucket that covers $K_s$ can span half of the swarm. A record stored on those contacts is one that new viewers do not find.
+The publisher must find the guardians with a `FIND_NODE` lookup toward $K_s$. It must repeat the lookup:
+
+*   every 1 s while it knows fewer than $k$ guardians,
+*   every 5 s while the last lookup found a new guardian,
+*   every 30 s otherwise.
+
+Each request of this lookup must wait 2 s for its answer, because the uplink queue of a loaded publisher delays it by more than the RPC timeout. While a lookup runs, the publisher stores the record on the closest nodes that answered so far.
+
+A viewer that got no Stream Record must run a new `FIND_VALUE` lookup before it asks again. Its routing table alone is not enough. A bucket holds $k$ contacts, and the bucket that covers $K_s$ can span half of the swarm. A record stored on those contacts is one that new viewers do not find.
 
 ## Stream Registration Protocol (`REGISTER_PEER`)
 
