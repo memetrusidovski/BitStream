@@ -26,6 +26,12 @@ use crate::time::{Duration, Instant};
 /// WHY: A contact behind a saturated uplink answers after the RPC timeout. A joiner
 ///      that discards those answers keeps re-asking the one contact it knows.
 const LATE_ANSWER_WINDOW: Duration = Duration::from_secs(5);
+/// How long a guardian lookup waits for each answer.
+///
+/// WHY: The uplink queue of a loaded source delays each request by more than the RPC
+///      timeout. With that timeout no answer counts, and the source finds no
+///      guardian. No viewer waits for a guardian lookup, so it can be slow.
+const GUARDIAN_ANSWER_WAIT: Duration = Duration::from_secs(2);
 /// Registrations a guardian holds, as a multiple of the sample target `N_0`.
 ///
 /// WHY: The sample exponent follows the swarm size with a delay of one Stream
@@ -469,7 +475,11 @@ impl Node {
         let timeout = self.params.dht_rpc_timeout;
         let mut sends: Vec<(PeerRecord, LookupKind, Key)> = Vec::new();
         for l in &mut self.dht.lookups {
-            for rec in l.poll(now, timeout) {
+            let wait = match l.purpose {
+                Purpose::Guardians => GUARDIAN_ANSWER_WAIT,
+                _ => timeout,
+            };
+            for rec in l.poll(now, wait) {
                 sends.push((rec, l.kind, l.target));
             }
         }
@@ -547,7 +557,11 @@ impl Node {
             }
             Purpose::Resolve => {}
             Purpose::Guardians => {
-                self.dht.guardians = l.result();
+                // RULE: Keep the last set if nobody answered.
+                let found = l.result();
+                if !found.is_empty() {
+                    self.dht.guardians = found;
+                }
                 self.dht.guardians_at = Some(self.now);
                 self.dht.guardians_lookup = None;
                 // WHY: The first registration went to the few contacts known at join.
@@ -917,7 +931,9 @@ impl Node {
 
     // ------------------------------------------------------------------ publisher STORE_RECORD
 
-    /// The k nodes closest to `K_s` among the last guardian lookup and the table.
+    /// The k nodes closest to `K_s` among the guardian lookups and the table.
+    ///
+    /// A running lookup counts with the nodes that answered so far.
     ///
     /// WHY: The table holds k contacts for each bucket. If the publisher is far from
     ///      `K_s`, one bucket covers up to half of the swarm. Its contacts are then
@@ -929,9 +945,16 @@ impl Node {
             .dht
             .table
             .closest(&ks, self.params.dht_k, &BTreeSet::from([me]));
-        let by_distance: BTreeMap<Key, PeerAddr> = near
+        let running = self
+            .dht
+            .lookups
             .iter()
-            .chain(&self.dht.guardians)
+            .filter(|l| l.purpose == Purpose::Guardians)
+            .flat_map(|l| l.result());
+        let by_distance: BTreeMap<Key, PeerAddr> = near
+            .into_iter()
+            .chain(self.dht.guardians.iter().copied())
+            .chain(running)
             .filter(|r| r.node_id != me)
             .map(|r| (crate::dht::distance(&r.node_id.0, &ks), r.addr.0))
             .collect();
